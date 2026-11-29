@@ -1140,6 +1140,46 @@ export class QuestManager {
     return true;
   }
 
+  public startRoadsidePassengerRide(
+    planetId: PlanetId,
+    passengerName: string,
+    dropoffName: string,
+    dropoffX: number,
+    dropoffZ: number,
+    reward: number,
+  ): void {
+    if (this.activeQuest) {
+      this.questPool.unshift(this.activeQuest);
+    }
+    this.activeQuest = {
+      id: `q_${this.questSeq++}`,
+      kind: 'passenger_transport',
+      title: `Попутчик · ${passengerName}`,
+      subtitle: `Довезите ${passengerName} в мини-доме до точки: ${dropoffName}`,
+      reward,
+      pickupPlanet: planetId,
+      pickupX: dropoffX,
+      pickupZ: dropoffZ,
+      dropoffPlanet: planetId,
+      dropoffX,
+      dropoffZ,
+      dropoffName,
+      passengerName,
+      passengerPhase: 'in_rv',
+      targetPlanet: planetId,
+      targetX: dropoffX,
+      targetZ: dropoffZ,
+      targetName: dropoffName,
+      goalValue: 1,
+      progressValue: 0.5,
+    };
+    this.showToast(`${passengerName} сел в мини-дом · Курс: ${dropoffName}`, 3.8);
+    this.setCompanionNote(
+      `«${passengerName} уже устроился в мини-доме сзади! Поехали к ${dropoffName}».`,
+      4.8,
+    );
+  }
+
   public getActiveQuestId(): string | null {
     return this.activeQuest?.id ?? null;
   }

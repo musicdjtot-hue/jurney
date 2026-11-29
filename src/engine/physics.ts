@@ -129,7 +129,7 @@ export class VehiclePhysics {
     this.forwardSpeed = 0;
     this.lateralSpeed = 0;
     if (this.flightState === 'flight') {
-      this.targetFlightAltitude = Math.max(68, this.position.y);
+      this.targetFlightAltitude = Math.max(2.5, this.position.y);
     }
     return true;
   }
@@ -392,10 +392,14 @@ export class VehiclePhysics {
       this.roll = THREE.MathUtils.damp(this.roll, bankTarget, 4.2, delta);
 
       if (this.flightState === 'flight') {
-        const climbInput = (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0);
+        const climbInput = THREE.MathUtils.clamp(
+          (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0) + (inputs.pitchAxis ?? 0),
+          -1.6,
+          1.6,
+        );
         this.targetFlightAltitude = THREE.MathUtils.clamp(
           this.targetFlightAltitude + climbInput * 26 * delta,
-          68,
+          2.5,
           165,
         );
       }
@@ -567,7 +571,13 @@ export class VehiclePhysics {
     const yawRate = this.steerAngle * 0.85;
     this.heading += yawRate * delta;
 
-    const pitchInput = engineRunning ? (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0) : 0;
+    const pitchInput = engineRunning
+      ? THREE.MathUtils.clamp(
+          (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0) + (inputs.pitchAxis ?? 0),
+          -1.6,
+          1.6,
+        )
+      : 0;
     this.spacePitch = THREE.MathUtils.clamp(this.spacePitch + pitchInput * 0.72 * delta, -1.05, 1.05);
 
     this.pitch = THREE.MathUtils.damp(this.pitch, this.spacePitch, 5.5, delta);
@@ -626,7 +636,11 @@ export class VehiclePhysics {
             : 0.055;
     this.orbitTheta += (throttleBias - this.steerAngle * 0.36) * delta;
 
-    const vInput = (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0);
+    const vInput = THREE.MathUtils.clamp(
+      (inputs.climb ? 1 : 0) - (inputs.descend ? 1 : 0) + (inputs.pitchAxis ?? 0),
+      -1.6,
+      1.6,
+    );
     const minElev = planet.isFlatDome ? 0.38 : 0.2;
     this.orbitElev = THREE.MathUtils.clamp(this.orbitElev + vInput * 0.45 * delta, minElev, 1.32);
     this.orbitDistFactor = THREE.MathUtils.clamp(

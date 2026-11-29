@@ -710,8 +710,9 @@ export class BlondePassengerRig {
     this.palette.jacketMat.color.set(torsoHex);
     this.palette.jacketTrimMat.color.set(trimHex);
     this.palette.skirtMat.color.set(legsHex);
-    this.palette.bootMat.color.set(legsHex).multiplyScalar(0.85);
-    this.palette.jewelryMat.color.set(accentHex);
+    const bootColor = equip?.boots?.colorHex ?? legsHex;
+    this.palette.bootMat.color.set(bootColor).multiplyScalar(equip?.boots ? 1.0 : 0.85);
+    this.palette.jewelryMat.color.set(equip?.amulet?.accentHex ?? accentHex);
 
     if (equip) {
       if (equip.head) {
@@ -728,30 +729,10 @@ export class BlondePassengerRig {
       } else {
         this.earringsGroup.visible = false;
       }
-      this.hasMythicEffect = Boolean(
-        equip.head?.rarity === 'mythic' ||
-        equip.torso?.rarity === 'mythic' ||
-        equip.legs?.rarity === 'mythic' ||
-        equip.earrings?.rarity === 'mythic' ||
-        equip.weapon?.rarity === 'mythic' ||
-        equip.gadget?.rarity === 'mythic',
-      );
-      if (this.hasMythicEffect) {
-        const mythicItem =
-          equip.torso?.rarity === 'mythic'
-            ? equip.torso
-            : equip.head?.rarity === 'mythic'
-              ? equip.head
-              : equip.earrings?.rarity === 'mythic'
-                ? equip.earrings
-                : equip.gadget?.rarity === 'mythic'
-                  ? equip.gadget
-                  : equip.weapon?.rarity === 'mythic'
-                    ? equip.weapon
-                    : equip.legs;
-        if (mythicItem) {
-          this.mythicOrbMat.color.set(mythicItem.accentHex || '#f97316');
-        }
+      const mythicItem = Object.values(equip).find((it) => it?.rarity === 'mythic') ?? null;
+      this.hasMythicEffect = Boolean(mythicItem);
+      if (mythicItem) {
+        this.mythicOrbMat.color.set(mythicItem.accentHex || '#f97316');
       }
     }
   }
@@ -1247,10 +1228,11 @@ export class BlondeWalkerRig {
     equip?: RpgEquipMap,
   ): void {
     this.palette.jacketMat.color.set(torsoHex);
-    this.palette.jacketTrimMat.color.set(trimHex);
+    this.palette.jacketTrimMat.color.set(equip?.shoulders?.accentHex ?? trimHex);
     this.palette.skirtMat.color.set(legsHex);
-    this.palette.bootMat.color.set(legsHex).multiplyScalar(0.85);
-    this.palette.jewelryMat.color.set(accentHex);
+    const bootColor = equip?.boots?.colorHex ?? legsHex;
+    this.palette.bootMat.color.set(bootColor).multiplyScalar(equip?.boots ? 1.0 : 0.85);
+    this.palette.jewelryMat.color.set(equip?.amulet?.accentHex ?? accentHex);
 
     if (equip) {
       if (equip.head) {
@@ -1262,20 +1244,25 @@ export class BlondeWalkerRig {
       }
 
       const showCloak = Boolean(
-        equip.torso && (equip.torso.templateId !== 'jacket_cream' || equip.torso.rarity !== 'common'),
+        equip.shoulders ||
+          (equip.torso && (equip.torso.templateId !== 'jacket_cream' || equip.torso.rarity !== 'common')),
       );
       this.cloakGroup.visible = showCloak;
-      if (showCloak && equip.torso) {
-        this.cloakMat.color.set(equip.torso.colorHex);
-        this.cloakTrimMat.color.set(equip.torso.accentHex);
+      if (showCloak) {
+        const cloakSrc = equip.shoulders ?? equip.torso;
+        if (cloakSrc) {
+          this.cloakMat.color.set(cloakSrc.colorHex);
+          this.cloakTrimMat.color.set(cloakSrc.accentHex);
+        }
       }
 
-      const showBootTrim = Boolean(equip.legs && equip.legs.rarity !== 'common');
+      const bootItem = equip.boots ?? equip.legs;
+      const showBootTrim = Boolean(bootItem && bootItem.rarity !== 'common');
       for (const m of this.bootTrimMeshes) {
         m.visible = showBootTrim;
       }
-      if (showBootTrim && equip.legs) {
-        this.bootTrimMat.color.set(equip.legs.accentHex);
+      if (showBootTrim && bootItem) {
+        this.bootTrimMat.color.set(bootItem.accentHex);
       }
 
       const showHalo = Boolean(equip.gadget && equip.gadget.rarity !== 'common');
@@ -1292,31 +1279,11 @@ export class BlondeWalkerRig {
         this.earringsGroup.visible = false;
       }
 
-      this.hasMythicEffect = Boolean(
-        equip.head?.rarity === 'mythic' ||
-        equip.torso?.rarity === 'mythic' ||
-        equip.legs?.rarity === 'mythic' ||
-        equip.earrings?.rarity === 'mythic' ||
-        equip.weapon?.rarity === 'mythic' ||
-        equip.gadget?.rarity === 'mythic',
-      );
-      if (this.hasMythicEffect) {
-        const mythicItem =
-          equip.torso?.rarity === 'mythic'
-            ? equip.torso
-            : equip.head?.rarity === 'mythic'
-              ? equip.head
-              : equip.earrings?.rarity === 'mythic'
-                ? equip.earrings
-                : equip.gadget?.rarity === 'mythic'
-                  ? equip.gadget
-                  : equip.weapon?.rarity === 'mythic'
-                    ? equip.weapon
-                    : equip.legs;
-        if (mythicItem) {
-          this.mythicRingMat.color.set(mythicItem.colorHex || '#f97316');
-          this.mythicOrbMat.color.set(mythicItem.accentHex || '#fdba74');
-        }
+      const mythicItem = Object.values(equip).find((it) => it?.rarity === 'mythic') ?? null;
+      this.hasMythicEffect = Boolean(mythicItem);
+      if (mythicItem) {
+        this.mythicRingMat.color.set(mythicItem.colorHex || '#f97316');
+        this.mythicOrbMat.color.set(mythicItem.accentHex || '#fdba74');
       }
     }
   }

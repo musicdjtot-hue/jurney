@@ -31,6 +31,8 @@ export type VehicleFlightState =
 
 export type SteeringMode = 'touch' | 'gyro';
 
+export type AutopilotMode = 'off' | 'quest' | 'cruise';
+
 export interface PlanetMarker {
   id: PlanetId;
   name: string;
@@ -113,7 +115,21 @@ export type QuestKind =
 
 export type RpgRarity = 'common' | 'epic' | 'legendary' | 'mythic';
 
-export type RpgSlot = 'head' | 'torso' | 'legs' | 'earrings' | 'weapon' | 'gadget';
+export type RpgSlot =
+  | 'head'
+  | 'shoulders'
+  | 'amulet'
+  | 'earrings'
+  | 'torso'
+  | 'bracers'
+  | 'gloves'
+  | 'belt'
+  | 'legs'
+  | 'boots'
+  | 'ring1'
+  | 'ring2'
+  | 'weapon'
+  | 'gadget';
 
 export type RpgWeaponKind = 'fists' | 'blaster' | 'lightsaber';
 
@@ -191,6 +207,7 @@ export interface LootAutoCollectSettings {
 
 export interface GameplaySettings {
   bossSpawnIntervalMin: number;
+  lookStickSensitivity: number;
   lootAutoCollect: LootAutoCollectSettings;
 }
 
@@ -198,6 +215,13 @@ export interface RoadsideChatOption {
   id: string;
   label: string;
   reply: string;
+  acceptRide?: {
+    passengerName: string;
+    dropoffName: string;
+    dropoffX: number;
+    dropoffZ: number;
+    reward: number;
+  };
 }
 
 export interface RoadsideChatState {
@@ -252,6 +276,7 @@ export interface ControlInputs {
   steerLeft: boolean;
   steerRight: boolean;
   steerAxis: number;
+  pitchAxis?: number;
   climb: boolean;
   descend: boolean;
   boost: boolean;
@@ -325,6 +350,7 @@ export interface SimulationSnapshot {
   serbosCoffeeServed: boolean;
   serbosDialogLine: string | null;
   autopilotActive: boolean;
+  autopilotMode: AutopilotMode;
   canToggleAutopilot: boolean;
   autopilotStatusText: string | null;
   cabinTempC: number;

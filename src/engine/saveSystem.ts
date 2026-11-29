@@ -23,6 +23,7 @@ const GAMEPLAY_SETTINGS_KEY = 'coruscant_horizon_gameplay_v1';
 
 export const DEFAULT_GAMEPLAY_SETTINGS: GameplaySettings = {
   bossSpawnIntervalMin: 5,
+  lookStickSensitivity: 1.0,
   lootAutoCollect: {
     common: true,
     epic: true,
@@ -244,6 +245,7 @@ export function readGameplaySettings(): GameplaySettings {
     if (typeof window === 'undefined' || !window.localStorage) {
       return {
         bossSpawnIntervalMin: DEFAULT_GAMEPLAY_SETTINGS.bossSpawnIntervalMin,
+        lookStickSensitivity: DEFAULT_GAMEPLAY_SETTINGS.lookStickSensitivity,
         lootAutoCollect: { ...DEFAULT_GAMEPLAY_SETTINGS.lootAutoCollect },
       };
     }
@@ -251,6 +253,7 @@ export function readGameplaySettings(): GameplaySettings {
     if (!raw) {
       return {
         bossSpawnIntervalMin: DEFAULT_GAMEPLAY_SETTINGS.bossSpawnIntervalMin,
+        lookStickSensitivity: DEFAULT_GAMEPLAY_SETTINGS.lookStickSensitivity,
         lootAutoCollect: { ...DEFAULT_GAMEPLAY_SETTINGS.lootAutoCollect },
       };
     }
@@ -259,9 +262,15 @@ export function readGameplaySettings(): GameplaySettings {
       ? Math.round(p.bossSpawnIntervalMin)
       : DEFAULT_GAMEPLAY_SETTINGS.bossSpawnIntervalMin;
     const bossSpawnIntervalMin = Math.max(5, Math.min(60, rawMin));
+    const rawSens =
+      typeof p.lookStickSensitivity === 'number' && Number.isFinite(p.lookStickSensitivity)
+        ? p.lookStickSensitivity
+        : DEFAULT_GAMEPLAY_SETTINGS.lookStickSensitivity;
+    const lookStickSensitivity = Math.max(0.4, Math.min(2.2, Number(rawSens.toFixed(2))));
     const lc = (p.lootAutoCollect ?? {}) as Partial<GameplaySettings['lootAutoCollect']>;
     return {
       bossSpawnIntervalMin,
+      lookStickSensitivity,
       lootAutoCollect: {
         common: lc.common !== undefined ? Boolean(lc.common) : true,
         epic: lc.epic !== undefined ? Boolean(lc.epic) : true,
@@ -272,6 +281,7 @@ export function readGameplaySettings(): GameplaySettings {
   } catch {
     return {
       bossSpawnIntervalMin: DEFAULT_GAMEPLAY_SETTINGS.bossSpawnIntervalMin,
+      lookStickSensitivity: DEFAULT_GAMEPLAY_SETTINGS.lookStickSensitivity,
       lootAutoCollect: { ...DEFAULT_GAMEPLAY_SETTINGS.lootAutoCollect },
     };
   }

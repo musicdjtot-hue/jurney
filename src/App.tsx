@@ -92,6 +92,7 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   companionRvActivity: null,
   pedestriansHitCount: 0,
   autopilotActive: false,
+  autopilotMode: 'off',
   canToggleAutopilot: true,
   autopilotStatusText: null,
   cabinTempC: 22,
@@ -591,6 +592,11 @@ export default function App() {
     engineRef.current?.toggleAutopilot();
   }, []);
 
+  const handleToggleCruiseAutopilot = useCallback(() => {
+    hapticTap(14);
+    engineRef.current?.toggleCruiseAutopilot();
+  }, []);
+
   const handleStartQuestAutopilot = useCallback((questId?: string) => {
     hapticTap(14);
     setJournalOpen(false);
@@ -868,6 +874,10 @@ export default function App() {
     setSteerVisual(axis);
   }, []);
 
+  const handleLookStickChange = useCallback((x: number, y: number) => {
+    engineRef.current?.setLookStick(x, y);
+  }, []);
+
   const handleControlPress = useCallback(
     (key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend', active: boolean) => {
       if (active) {
@@ -975,6 +985,7 @@ export default function App() {
         onSkipQuest={handleSkipQuest}
         onSelectCabinTheme={handleSelectCabinTheme}
         onToggleAutopilot={handleToggleAutopilot}
+        onToggleCruiseAutopilot={handleToggleCruiseAutopilot}
         onStartQuestAutopilot={handleStartQuestAutopilot}
         onToggleCabinTint={handleToggleCabinTint}
         onToggleCabinRoofLight={handleToggleCabinRoofLight}
@@ -1040,6 +1051,7 @@ export default function App() {
         gyroError={gyroError}
         steerVisual={steerVisual}
         onSteerAxisChange={handleSteerAxisChange}
+        onLookStickChange={handleLookStickChange}
         onControlPress={handleControlPress}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}

@@ -126,6 +126,7 @@ interface TouchControlsProps {
   onSkipQuest: () => void;
   onSelectCabinTheme: (id: CabinThemeId) => void;
   onToggleAutopilot: () => void;
+  onToggleCruiseAutopilot: () => void;
   onStartQuestAutopilot: (questId?: string) => void;
   onToggleCabinTint: () => void;
   onToggleCabinRoofLight: () => void;
@@ -191,6 +192,7 @@ interface TouchControlsProps {
   gyroError: string | null;
   steerVisual: number;
   onSteerAxisChange: (axis: number) => void;
+  onLookStickChange: (x: number, y: number) => void;
   onControlPress: (key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend', active: boolean) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
@@ -274,6 +276,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onSkipQuest,
   onSelectCabinTheme,
   onToggleAutopilot,
+  onToggleCruiseAutopilot,
   onStartQuestAutopilot,
   onToggleCabinTint,
   onToggleCabinRoofLight,
@@ -339,6 +342,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   gyroError,
   steerVisual,
   onSteerAxisChange,
+  onLookStickChange,
   onControlPress,
   isFullscreen,
   onToggleFullscreen,
@@ -360,6 +364,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cabinOpen, setCabinOpen] = useState(false);
+  const [rvMenuOpen, setRvMenuOpen] = useState(false);
   const [htmlCopied, setHtmlCopied] = useState(false);
   const [ymlCopied, setYmlCopied] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -520,6 +525,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const steerPadRef = useRef<HTMLDivElement | null>(null);
   const steerPointerIdRef = useRef<number | null>(null);
+  const [stickPos, setStickPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const [pressedMap, setPressedMap] = useState<Record<string, boolean>>({});
   const activePointersRef = useRef<Map<number, 'throttle' | 'brake' | 'boost' | 'climb' | 'descend'>>(
@@ -531,6 +537,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       activePointersRef.current.clear();
       setPressedMap({});
       steerPointerIdRef.current = null;
+      setStickPos({ x: 0, y: 0 });
+      onLookStickChange(0, 0);
       onSteerAxisChange(0);
       onControlPress('throttle', false);
       onControlPress('brake', false);
@@ -538,7 +546,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       onControlPress('climb', false);
       onControlPress('descend', false);
     }
-  }, [hudHidden, isSeatedOrLying, onControlPress, onSteerAxisChange]);
+  }, [hudHidden, isSeatedOrLying, onControlPress, onLookStickChange, onSteerAxisChange]);
 
   React.useEffect(() => {
     if (!showVerticalArrows) {
@@ -558,31 +566,49 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   React.useEffect(() => {
     if (steeringMode !== 'touch' && !isWalking && !inRvCabin) {
       steerPointerIdRef.current = null;
+      setStickPos({ x: 0, y: 0 });
+      onLookStickChange(0, 0);
       onSteerAxisChange(0);
     }
-  }, [steeringMode, isWalking, inRvCabin, onSteerAxisChange]);
+  }, [steeringMode, isWalking, inRvCabin, onLookStickChange, onSteerAxisChange]);
 
   React.useEffect(() => {
-    if (settingsOpen || journalOpen || cafeOpen) {
+    if (settingsOpen || journalOpen || cafeOpen || inventoryOpen) {
       setCompanionOpen(false);
       setCabinOpen(false);
+      setRvMenuOpen(false);
     }
-  }, [settingsOpen, journalOpen, cafeOpen]);
+  }, [settingsOpen, journalOpen, cafeOpen, inventoryOpen]);
 
   React.useEffect(() => {
     if (insideInterior || isWalking || inRvCabin) {
       setCabinOpen(false);
     }
+    if (!inRvCabin) {
+      setRvMenuOpen(false);
+    }
   }, [insideInterior, isWalking, inRvCabin]);
 
-  const updateSteerFromClientX = (clientX: number) => {
+  const updateStickFromPoint = (clientX: number, clientY: number) => {
     const el = steerPadRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const norm = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const clamped = Math.max(-1, Math.min(1, norm));
-    const withDeadzone = Math.abs(clamped) < 0.08 ? 0 : clamped;
-    onSteerAxisChange(-withDeadzone);
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = Math.max(12, rect.width * 0.36);
+    let nx = (clientX - cx) / maxR;
+    let ny = (clientY - cy) / maxR;
+    const mag = Math.hypot(nx, ny);
+    if (mag > 1) {
+      nx /= mag;
+      ny /= mag;
+    }
+    if (mag < 0.06) {
+      nx = 0;
+      ny = 0;
+    }
+    setStickPos({ x: nx, y: ny });
+    onLookStickChange(nx, ny);
   };
 
   const handleSteerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -594,20 +620,21 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     } catch {
       // Ignore if pointer capture is unsupported
     }
-    updateSteerFromClientX(e.clientX);
+    updateStickFromPoint(e.clientX, e.clientY);
   };
 
   const handleSteerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (steerPointerIdRef.current !== e.pointerId) return;
     e.stopPropagation();
-    updateSteerFromClientX(e.clientX);
+    updateStickFromPoint(e.clientX, e.clientY);
   };
 
   const handleSteerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (steerPointerIdRef.current !== e.pointerId) return;
     e.stopPropagation();
     steerPointerIdRef.current = null;
-    onSteerAxisChange(0);
+    setStickPos({ x: 0, y: 0 });
+    onLookStickChange(0, 0);
   };
 
   const handleHoldStart =
@@ -803,216 +830,40 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     }
 
     if (inRvCabin) {
-      const nearRing = 'ring-2 ring-amber-300/90';
+      const stationHint: Record<string, string> = {
+        bed: 'Кровать',
+        tv: 'ТВ',
+        coffee: 'Кофе',
+        shower: 'Душ',
+        toilet: 'Туалет',
+        fridge: 'Бар',
+        sunroof: 'Люк',
+        cab: 'За руль',
+        exit: 'На улицу',
+      };
+      const nearLabel = snapshot.rvNearbyStation ? stationHint[snapshot.rvNearbyStation] : null;
       return (
         <>
           <button
             type="button"
-            onClick={onReturnToDriverSeat}
+            onClick={() => setRvMenuOpen((prev) => !prev)}
             onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} bg-amber-500/30 border-amber-300 text-amber-50 ${
-              snapshot.rvNearbyStation === 'cab' ? nearRing : ''
+            className={`${btnCls} ${
+              rvMenuOpen
+                ? 'bg-amber-500/40 border-amber-300 text-white shadow-[0_0_16px_rgba(245,158,11,0.35)]'
+                : nearLabel
+                  ? 'bg-amber-500/30 border-amber-300 text-amber-50'
+                  : 'bg-[#090d14]/88 border-white/25 text-amber-100'
             }`}
           >
-            <Car className={`${iconCls} text-amber-200`} />
-            <span>За руль</span>
+            <Home className={`${iconCls} text-amber-300`} />
+            <span>{nearLabel ? `Мини-дом · ${nearLabel}` : 'Мини-дом'}</span>
+            {rvMenuOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-amber-200" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5 text-amber-200" />
+            )}
           </button>
-
-          {snapshot.flightState === 'road' && !snapshot.autopilotActive && snapshot.speedKmh < 18 && (
-            <button
-              type="button"
-              onClick={onExitVehicle}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`${btnCls} bg-emerald-500/30 border-emerald-300 text-emerald-50 ${
-                snapshot.rvNearbyStation === 'exit' ? nearRing : ''
-              }`}
-            >
-              <DoorOpen className={`${iconCls} text-emerald-200`} />
-              <span>На улицу</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleRvBedPose}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvPose === 'lie'
-                ? 'bg-rose-500/40 border-rose-300 text-white'
-                : 'bg-[#090d14]/88 border-rose-400/45 text-rose-100'
-            } ${snapshot.rvNearbyStation === 'bed' ? nearRing : ''}`}
-          >
-            <BedDouble className={`${iconCls} text-rose-300`} />
-            <span>{snapshot.rvPose === 'lie' ? 'Встать' : 'Кровать'}</span>
-          </button>
-
-          {snapshot.hasCompanion && snapshot.rvPose === 'lie' && (
-            <button
-              type="button"
-              onClick={onCuddleCompanion}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`${btnCls} bg-rose-500/35 border-rose-300 text-rose-50`}
-            >
-              <Heart className={`${iconCls} text-rose-200 fill-rose-300`} />
-              <span>Обняться</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleRvTv}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvTvOn
-                ? 'bg-sky-500/35 border-sky-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-sky-100'
-            } ${snapshot.rvNearbyStation === 'tv' ? nearRing : ''}`}
-          >
-            <Tv className={`${iconCls} text-sky-300`} />
-            <span>{snapshot.rvTvOn ? 'ТВ ✓' : compact ? 'ТВ' : 'Телевизор'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleRvLights}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvLightsOn
-                ? 'bg-amber-500/30 border-amber-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-slate-200'
-            }`}
-          >
-            <Lightbulb className={`${iconCls} text-amber-300`} />
-            <span>{snapshot.rvLightsOn ? 'Свет ✓' : 'Свет'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onBrewRvCoffee}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvCoffeeBrewed
-                ? 'bg-amber-500/35 border-amber-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-amber-100'
-            } ${snapshot.rvNearbyStation === 'coffee' ? nearRing : ''}`}
-          >
-            <Coffee className={`${iconCls} text-amber-300`} />
-            <span>{snapshot.rvCoffeeBrewed ? 'Кофе ✓' : compact ? 'Кофе' : 'Кофеварка'}</span>
-          </button>
-
-          {snapshot.hasCompanion && snapshot.rvCoffeeBrewed && (
-            <button
-              type="button"
-              onClick={onServeRvCoffee}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`${btnCls} bg-rose-500/30 border-rose-300 text-rose-50`}
-            >
-              <Heart className={`${iconCls} text-rose-200`} />
-              <span>{compact ? 'Угостить' : 'Угостить кофе'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onUseRvFridge}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvFridgeOpen
-                ? 'bg-cyan-500/35 border-cyan-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-cyan-100'
-            } ${snapshot.rvNearbyStation === 'fridge' ? nearRing : ''}`}
-          >
-            <Snowflake className={`${iconCls} text-cyan-300`} />
-            <span>{snapshot.rvFridgeOpen ? 'Бар ✓' : compact ? 'Бар' : 'Мини-бар'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleRvShower}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvShowerOn
-                ? 'bg-cyan-500/35 border-cyan-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-cyan-100'
-            } ${snapshot.rvNearbyStation === 'shower' ? nearRing : ''}`}
-          >
-            <Droplets className={`${iconCls} text-cyan-300`} />
-            <span>{snapshot.rvShowerOn ? 'Душ ✓' : 'Душ'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onUseRvToilet}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} bg-[#090d14]/88 border-white/20 text-slate-100 ${
-              snapshot.rvNearbyStation === 'toilet' ? nearRing : ''
-            }`}
-          >
-            <Sparkles className={`${iconCls} text-sky-300`} />
-            <span>Туалет</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleRvSunroof}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvSunroofOpen
-                ? 'bg-amber-500/30 border-amber-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-amber-100'
-            } ${snapshot.rvNearbyStation === 'sunroof' ? nearRing : ''}`}
-          >
-            <Sun className={`${iconCls} text-amber-300`} />
-            <span>{snapshot.rvSunroofOpen ? 'Люк ✓' : 'Люк'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleRvWindowTint}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.rvWindowTinted
-                ? 'bg-indigo-500/35 border-indigo-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-indigo-100'
-            }`}
-          >
-            <Moon className={`${iconCls} text-indigo-300`} />
-            <span>{snapshot.rvWindowTinted ? 'Окна ✓' : 'Тонировка'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleCabinAudio}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.cabinAudioOn
-                ? 'bg-emerald-500/30 border-emerald-300 text-white'
-                : 'bg-[#090d14]/88 border-white/20 text-emerald-100'
-            }`}
-          >
-            <Music className={`${iconCls} text-emerald-300`} />
-            <span>{snapshot.cabinAudioOn ? 'Радио ✓' : 'Радио'}</span>
-          </button>
-
-          {snapshot.hasCompanion && (
-            <button
-              type="button"
-              onClick={snapshot.companionLocation === 'rv' ? onCallCompanionToCab : onSendCompanionToRv}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`${btnCls} bg-rose-500/25 border-rose-300/60 text-rose-100`}
-            >
-              <Users className={`${iconCls} text-rose-300`} />
-              <span>
-                {snapshot.companionLocation === 'rv'
-                  ? compact
-                    ? 'В кабину'
-                    : 'Позвать в кабину'
-                  : compact
-                    ? 'В дом'
-                    : 'Позвать в дом'}
-              </span>
-            </button>
-          )}
         </>
       );
     }
@@ -1081,7 +932,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 ? compact
                   ? 'На крышу'
                   : 'На крышу клуба'
-                : 'Выйти'}
+                : snapshot.isFlying
+                  ? 'Выйти (парение)'
+                  : 'Выйти'}
             </span>
           </button>
         )}
@@ -1118,41 +971,36 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           </button>
         )}
 
-        {isWalking && (
-          <button
-            type="button"
-            onClick={onPerformAttack}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} bg-rose-500/35 border-rose-400/60 text-rose-100 active:scale-95 shadow-[0_0_14px_rgba(244,63,94,0.35)]`}
-            aria-label="Атаковать"
-          >
-            <Zap className={`${iconCls} text-rose-300`} />
-            <span>
-              {snapshot.rpg?.weaponHolstered
-                ? 'Кулаки (Удар)'
-                : snapshot.rpg?.playerStats?.weaponKind === 'lightsaber'
-                  ? 'Меч (Удар)'
-                  : snapshot.rpg?.playerStats?.weaponKind === 'blaster'
-                    ? 'Бластер (Огонь)'
-                    : 'Атака (Удар)'}
-            </span>
-          </button>
-        )}
-
         {snapshot.canToggleAutopilot && (
-          <button
-            type="button"
-            onClick={onToggleAutopilot}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`${btnCls} ${
-              snapshot.autopilotActive
-                ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_14px_rgba(34,211,238,0.3)]'
-                : 'bg-[#090d14]/84 border-white/20 text-cyan-100'
-            }`}
-          >
-            <Bot className={`${iconCls} text-cyan-300`} />
-            <span>{snapshot.autopilotActive ? 'Автопилот ✓' : 'Автопилот'}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onToggleAutopilot}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`${btnCls} ${
+                snapshot.autopilotMode === 'quest'
+                  ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                  : 'bg-[#090d14]/84 border-white/20 text-cyan-100'
+              }`}
+            >
+              <Bot className={`${iconCls} text-cyan-300`} />
+              <span>{snapshot.autopilotMode === 'quest' ? 'Автопилот ✓' : 'Автопилот'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleCruiseAutopilot}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`${btnCls} ${
+                snapshot.autopilotMode === 'cruise'
+                  ? 'bg-emerald-500/35 border-emerald-300 text-white shadow-[0_0_14px_rgba(16,185,129,0.34)]'
+                  : 'bg-[#090d14]/84 border-white/20 text-emerald-100'
+              }`}
+            >
+              <Compass className={`${iconCls} text-emerald-300`} />
+              <span>{snapshot.autopilotMode === 'cruise' ? 'Круиз ✓' : 'Круиз'}</span>
+            </button>
+          </>
         )}
 
         {snapshot.lookingAtDoorSide !== null && !isWalking && (
@@ -1628,8 +1476,18 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         snapshot.autopilotStatusText &&
         !snapshot.toastMessage && (
           <div className="pointer-events-none fixed top-20 sm:top-16 left-1/2 -translate-x-1/2 z-20 max-w-[90vw] w-fit">
-            <div className="px-3 py-1 rounded-xl bg-[#090d14]/88 border border-cyan-400/40 text-[11px] sm:text-xs font-medium text-cyan-100 shadow-lg flex items-center gap-1.5 truncate">
-              <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <div
+              className={`px-3 py-1 rounded-xl bg-[#090d14]/88 border text-[11px] sm:text-xs font-medium shadow-lg flex items-center gap-1.5 truncate ${
+                snapshot.autopilotMode === 'cruise'
+                  ? 'border-emerald-400/45 text-emerald-100'
+                  : 'border-cyan-400/40 text-cyan-100'
+              }`}
+            >
+              {snapshot.autopilotMode === 'cruise' ? (
+                <Compass className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              ) : (
+                <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              )}
               <span className="truncate">{snapshot.autopilotStatusText}</span>
             </div>
           </div>
@@ -2624,7 +2482,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                       : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                 >
-                  Сенсорный руль
+                  Сенсорный стик
                 </button>
                 <button
                   type="button"
@@ -2648,6 +2506,34 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   Центр
                 </button>
               )}
+            </div>
+
+            <div className="flex flex-col gap-1 pt-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300">Чувствительность стика обзора</span>
+                <span className="font-mono-tabular text-amber-200">
+                  {Math.round(snapshot.gameplaySettings.lookStickSensitivity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.4}
+                max={2.2}
+                step={0.05}
+                value={snapshot.gameplaySettings.lookStickSensitivity}
+                onChange={(e) =>
+                  onUpdateGameplaySettings({
+                    lookStickSensitivity: parseFloat(e.target.value),
+                  })
+                }
+                aria-label="Чувствительность стика обзора"
+                className="horizon-slider w-full py-1"
+              />
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Плавно (40%)</span>
+                <span>Норма (100%)</span>
+                <span>Быстро (220%)</span>
+              </div>
             </div>
           </div>
 
@@ -3073,11 +2959,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span className="text-xs font-semibold text-white truncate">
-                      Android 17 · Poco F6 (APK / Приложение)
+                      Android 17 · Poco F6 (APK v1.4.0)
                     </span>
                   </div>
                   <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-400/10 text-emerald-300 border border-emerald-400/25 shrink-0">
-                    Full 3D
+                    v1.4.0 · Full 3D
                   </span>
                 </div>
 
@@ -3328,85 +3214,280 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </div>
           )}
 
-          {/* Upper Action Strip on Portrait (< 640px) */}
-          <div className="flex items-center justify-between gap-1 w-full sm:hidden min-w-0">
-            <div className="pointer-events-auto flex items-center gap-1 flex-wrap min-w-0">
-              {renderContextualButtons(true)}
-            </div>
+          {/* Collapsible Single Mini-Home Control Panel */}
+          {inRvCabin && rvMenuOpen && !settingsOpen && !journalOpen && !cafeOpen && (
+            <div
+              className="pointer-events-auto self-center w-[min(560px,94vw)] max-h-[48dvh] overflow-y-auto touch-pan-y rounded-2xl bg-[#090d14]/94 border border-amber-300/35 shadow-2xl p-3 flex flex-col gap-2"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Home className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span className="text-xs font-semibold text-white truncate">
+                    Управление мини-домом
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRvMenuOpen(false)}
+                  className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
+                  aria-label="Свернуть панель мини-дома"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            {!isSeatedOrLying && (
-              <div className="pointer-events-auto flex items-center gap-1 shrink-0">
-                {showVerticalArrows && (
-                  <>
-                    <button
-                      type="button"
-                      onPointerDown={handleHoldStart('descend')}
-                      onPointerUp={handleHoldEnd('descend')}
-                      onPointerCancel={handleHoldEnd('descend')}
-                      onLostPointerCapture={handleHoldEnd('descend')}
-                      className={`min-h-[44px] min-w-[38px] rounded-xl border inline-flex items-center justify-center active:scale-95 transition-transform touch-none ${
-                        pressedMap.descend
-                          ? 'bg-sky-500/35 border-sky-400 text-white'
-                          : 'bg-[#090d14]/84 border-white/16 text-slate-200'
-                      }`}
-                      aria-label="Снизиться"
-                    >
-                      <ArrowDown className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onPointerDown={handleHoldStart('climb')}
-                      onPointerUp={handleHoldEnd('climb')}
-                      onPointerCancel={handleHoldEnd('climb')}
-                      onLostPointerCapture={handleHoldEnd('climb')}
-                      className={`min-h-[44px] min-w-[38px] rounded-xl border inline-flex items-center justify-center active:scale-95 transition-transform touch-none ${
-                        pressedMap.climb
-                          ? 'bg-sky-500/35 border-sky-400 text-white'
-                          : 'bg-[#090d14]/84 border-white/16 text-slate-200'
-                      }`}
-                      aria-label="Подняться выше"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                    </button>
-                  </>
-                )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRvMenuOpen(false);
+                    onReturnToDriverSeat();
+                  }}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-amber-500/25 border-amber-300/70 text-amber-50 ${
+                    snapshot.rvNearbyStation === 'cab' ? 'ring-2 ring-amber-300' : ''
+                  }`}
+                >
+                  <Car className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                  <span className="truncate">За руль</span>
+                </button>
 
-                {!insideInterior && !inRvCabin && (
+                {snapshot.canExitVehicle && !snapshot.autopilotActive && (
                   <button
                     type="button"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onTriggerBoost();
+                    onClick={() => {
+                      setRvMenuOpen(false);
+                      onExitVehicle();
                     }}
-                    className={`relative overflow-hidden min-h-[44px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1 text-[11px] font-semibold active:scale-95 transition-transform touch-none whitespace-nowrap ${
-                      boostActive
-                        ? 'bg-amber-500/35 border-amber-300 text-white shadow-[0_0_16px_rgba(245,158,11,0.35)]'
-                        : 'bg-[#090d14]/84 border-white/16 text-amber-200'
+                    className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/25 border-emerald-300/70 text-emerald-50 ${
+                      snapshot.rvNearbyStation === 'exit' ? 'ring-2 ring-amber-300' : ''
                     }`}
-                    aria-label={isWalking ? 'Бег' : 'Форсаж'}
                   >
-                    {boostActive && (
-                      <span
-                        className="absolute left-0 bottom-0 top-0 bg-amber-400/25 pointer-events-none"
-                        style={{ width: `${boostPct}%` }}
-                      />
-                    )}
-                    <Zap className="relative z-10 w-3.5 h-3.5 shrink-0" />
-                    <span
-                      className={`relative z-10 ${
-                        showVerticalArrows && !boostActive ? 'hidden min-[380px]:inline' : 'inline'
-                      }`}
-                    >
-                      {boostActive
-                        ? `${snapshot.boostRemainingSec.toFixed(1)}с`
-                        : isWalking
-                          ? 'Бег'
-                          : 'Форсаж'}
+                    <DoorOpen className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
+                    <span className="truncate">На улицу</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onToggleRvBedPose}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvPose === 'lie'
+                      ? 'bg-rose-500/35 border-rose-300 text-white'
+                      : 'bg-white/5 border-white/15 text-rose-100'
+                  } ${snapshot.rvNearbyStation === 'bed' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <BedDouble className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvPose === 'lie' ? 'Встать' : 'Кровать'}</span>
+                </button>
+
+                {snapshot.hasCompanion && snapshot.rvPose === 'lie' && (
+                  <button
+                    type="button"
+                    onClick={onCuddleCompanion}
+                    className="min-h-[40px] px-2.5 rounded-xl border border-rose-300/70 bg-rose-500/30 text-xs font-semibold flex items-center gap-1.5 text-rose-50"
+                  >
+                    <Heart className="w-3.5 h-3.5 text-rose-200 fill-rose-300 shrink-0" />
+                    <span className="truncate">Обняться</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onToggleRvTv}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvTvOn
+                      ? 'bg-sky-500/35 border-sky-300 text-white'
+                      : 'bg-white/5 border-white/15 text-sky-100'
+                  } ${snapshot.rvNearbyStation === 'tv' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <Tv className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvTvOn ? 'ТВ ✓' : 'Телевизор'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleRvLights}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvLightsOn
+                      ? 'bg-amber-500/30 border-amber-300 text-white'
+                      : 'bg-white/5 border-white/15 text-slate-200'
+                  }`}
+                >
+                  <Lightbulb className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvLightsOn ? 'Свет ✓' : 'Свет'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onBrewRvCoffee}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvCoffeeBrewed
+                      ? 'bg-amber-500/35 border-amber-300 text-white'
+                      : 'bg-white/5 border-white/15 text-amber-100'
+                  } ${snapshot.rvNearbyStation === 'coffee' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <Coffee className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvCoffeeBrewed ? 'Кофе ✓' : 'Кофеварка'}</span>
+                </button>
+
+                {snapshot.hasCompanion && snapshot.rvCoffeeBrewed && (
+                  <button
+                    type="button"
+                    onClick={onServeRvCoffee}
+                    className="min-h-[40px] px-2.5 rounded-xl border border-rose-300/70 bg-rose-500/30 text-xs font-semibold flex items-center gap-1.5 text-rose-50"
+                  >
+                    <Heart className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+                    <span className="truncate">Угостить кофе</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onUseRvFridge}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvFridgeOpen
+                      ? 'bg-cyan-500/35 border-cyan-300 text-white'
+                      : 'bg-white/5 border-white/15 text-cyan-100'
+                  } ${snapshot.rvNearbyStation === 'fridge' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <Snowflake className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvFridgeOpen ? 'Бар ✓' : 'Мини-бар'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleRvShower}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvShowerOn
+                      ? 'bg-cyan-500/35 border-cyan-300 text-white'
+                      : 'bg-white/5 border-white/15 text-cyan-100'
+                  } ${snapshot.rvNearbyStation === 'shower' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <Droplets className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvShowerOn ? 'Душ ✓' : 'Душ'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onUseRvToilet}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-white/5 border-white/15 text-slate-100 ${
+                    snapshot.rvNearbyStation === 'toilet' ? 'ring-2 ring-amber-300' : ''
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span className="truncate">Туалет</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleRvSunroof}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvSunroofOpen
+                      ? 'bg-amber-500/30 border-amber-300 text-white'
+                      : 'bg-white/5 border-white/15 text-amber-100'
+                  } ${snapshot.rvNearbyStation === 'sunroof' ? 'ring-2 ring-amber-300' : ''}`}
+                >
+                  <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvSunroofOpen ? 'Люк ✓' : 'Люк'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleRvWindowTint}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.rvWindowTinted
+                      ? 'bg-indigo-500/35 border-indigo-300 text-white'
+                      : 'bg-white/5 border-white/15 text-indigo-100'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                  <span className="truncate">{snapshot.rvWindowTinted ? 'Окна ✓' : 'Тонировка'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleCabinAudio}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.cabinAudioOn
+                      ? 'bg-emerald-500/30 border-emerald-300 text-white'
+                      : 'bg-white/5 border-white/15 text-emerald-100'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span className="truncate">{snapshot.cabinAudioOn ? 'Радио ✓' : 'Радио'}</span>
+                </button>
+
+                {snapshot.hasCompanion && (
+                  <button
+                    type="button"
+                    onClick={snapshot.companionLocation === 'rv' ? onCallCompanionToCab : onSendCompanionToRv}
+                    className="min-h-[40px] px-2.5 rounded-xl border border-rose-300/60 bg-rose-500/20 text-xs font-semibold flex items-center gap-1.5 text-rose-100"
+                  >
+                    <Users className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <span className="truncate">
+                      {snapshot.companionLocation === 'rv' ? 'В кабину' : 'В мини-дом'}
                     </span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={onToggleCruiseAutopilot}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.autopilotMode === 'cruise'
+                      ? 'bg-emerald-500/35 border-emerald-300 text-white'
+                      : 'bg-white/5 border-white/15 text-emerald-100'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span className="truncate">
+                    {snapshot.autopilotMode === 'cruise' ? 'Круиз ✓' : 'Круиз'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleAutopilot}
+                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                    snapshot.autopilotMode === 'quest'
+                      ? 'bg-cyan-500/35 border-cyan-300 text-white'
+                      : 'bg-white/5 border-white/15 text-cyan-100'
+                  }`}
+                >
+                  <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="truncate">
+                    {snapshot.autopilotMode === 'quest' ? 'Автопилот ✓' : 'Автопилот'}
+                  </span>
+                </button>
+
+                {!inAnySpace && (
+                  <button
+                    type="button"
+                    onClick={onToggleFlight}
+                    className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                      isAir
+                        ? 'bg-sky-500/30 border-sky-300 text-white'
+                        : 'bg-white/5 border-white/15 text-sky-100'
+                    }`}
+                  >
+                    {isAir ? (
+                      <PlaneLanding className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    ) : (
+                      <PlaneTakeoff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )}
+                    <span className="truncate">{isAir ? 'На дорогу' : 'В облака'}</span>
+                  </button>
+                )}
               </div>
-            )}
+            </div>
+          )}
+
+          {/* Upper Action Strip on Portrait (< 640px) — Contextual buttons only */}
+          <div className="flex items-end justify-between gap-1 w-full sm:hidden min-w-0">
+            <div className="pointer-events-auto flex items-center gap-1 flex-wrap min-w-0">
+              {renderContextualButtons(true)}
+            </div>
           </div>
 
           {/* When sitting or lying inside Café/Hotel, show calm look hint on landscape instead of driving pedals */}
@@ -3418,10 +3499,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               {renderContextualButtons(false)}
             </div>
           ) : (
-            /* Main Bottom Row: Left Steering Pad + Center Context on sm+ + Right Pedals */
+            /* Main Bottom Row: Left 2D Ball Stick + Center Context on sm+ + Right Thumb Stack */
             <div className="flex items-end justify-between gap-2 sm:gap-4 w-full min-w-0">
-              {/* LEFT THUMB: Analog Slide/Tap Steering Pad or Gyroscope Bar */}
-              <div className="pointer-events-auto flex flex-col items-start min-w-0 flex-1 sm:flex-initial">
+              {/* LEFT THUMB: 2D Spherical Look/Steer Stick ("Шарик") or Gyroscope Bar */}
+              <div className="pointer-events-auto flex flex-col items-start min-w-0 shrink-0">
                 {steeringMode === 'touch' || isWalking || inRvCabin ? (
                   <div
                     ref={steerPadRef}
@@ -3430,26 +3511,45 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     onPointerUp={handleSteerUp}
                     onPointerCancel={handleSteerUp}
                     onLostPointerCapture={handleSteerUp}
-                    className="relative w-full max-w-[164px] sm:w-[210px] sm:max-w-none h-[64px] rounded-2xl bg-[#090d14]/84 border border-white/16 shadow-xl touch-none select-none flex items-center justify-between px-3 cursor-ew-resize"
+                    className="relative w-[88px] h-[88px] sm:w-[98px] sm:h-[98px] rounded-full bg-[#090d14]/86 border border-white/20 shadow-2xl touch-none select-none flex items-center justify-center cursor-move"
                     role="slider"
-                    aria-label={isWalking || inRvCabin ? 'Поворот камеры' : 'Поворот руля'}
+                    aria-label={
+                      isWalking || inRvCabin
+                        ? 'Стик обзора вверх-вниз-влево-вправо'
+                        : isAir || inAnySpace
+                          ? 'Стик полёта и обзора'
+                          : 'Стик руля и обзора'
+                    }
                     aria-valuemin={-100}
                     aria-valuemax={100}
-                    aria-valuenow={Math.round(-steerVisual * 100)}
+                    aria-valuenow={Math.round(stickPos.x * 100)}
                   >
-                    <ChevronLeft className="w-5 h-5 text-slate-400 pointer-events-none shrink-0" />
-                    <div className="relative flex-1 mx-1.5 h-2 rounded-full bg-white/10 pointer-events-none">
-                      <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/25" />
-                      <div
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-7 h-7 rounded-xl bg-amber-400/30 border border-amber-300/75 shadow"
-                        style={{ left: `${knobPercent}%` }}
-                      />
+                    {/* Subtle directional crosshair guide */}
+                    <div className="absolute inset-2 rounded-full border border-white/10 pointer-events-none" />
+                    <div className="absolute left-1/2 top-2 bottom-2 w-px bg-white/10 -translate-x-1/2 pointer-events-none" />
+                    <div className="absolute top-1/2 left-2 right-2 h-px bg-white/10 -translate-y-1/2 pointer-events-none" />
+                    <ChevronUp className="w-3 h-3 text-slate-400/80 absolute top-1 left-1/2 -translate-x-1/2 pointer-events-none" />
+                    <ChevronDown className="w-3 h-3 text-slate-400/80 absolute bottom-1 left-1/2 -translate-x-1/2 pointer-events-none" />
+                    <ChevronLeft className="w-3 h-3 text-slate-400/80 absolute left-1 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <ChevronRight className="w-3 h-3 text-slate-400/80 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none" />
+
+                    {/* Movable 3D Sphere Knob ("Шарик") */}
+                    <div
+                      className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full border pointer-events-none shadow-lg transition-transform duration-75 ${
+                        isAir || inAnySpace
+                          ? 'bg-gradient-to-br from-sky-300/80 via-sky-500/75 to-indigo-700/85 border-sky-200/85 shadow-[0_0_16px_rgba(56,189,248,0.45)]'
+                          : 'bg-gradient-to-br from-amber-300/85 via-amber-500/75 to-orange-700/85 border-amber-200/85 shadow-[0_0_16px_rgba(245,158,11,0.42)]'
+                      }`}
+                      style={{
+                        transform: `translate3d(${stickPos.x * 24}px, ${stickPos.y * 24}px, 0)`,
+                      }}
+                    >
+                      <div className="w-2.5 h-2.5 rounded-full bg-white/55 mt-1.5 ml-1.5" />
                     </div>
-                    <ChevronRight className="w-5 h-5 text-slate-400 pointer-events-none shrink-0" />
                   </div>
                 ) : (
                   <div
-                    className="w-full max-w-[164px] sm:w-[196px] sm:max-w-none h-[64px] rounded-2xl bg-[#090d14]/84 border border-sky-400/30 shadow-xl px-3 flex flex-col justify-center gap-1.5"
+                    className="w-[152px] sm:w-[196px] h-[64px] rounded-2xl bg-[#090d14]/84 border border-sky-400/30 shadow-xl px-3 flex flex-col justify-center gap-1.5"
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     <div className="flex items-center justify-between text-[11px] text-sky-200">
@@ -3484,10 +3584,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 {renderContextualButtons(false)}
               </div>
 
-              {/* RIGHT THUMB: Brake & Gas Pedals (or Walk Back/Forward) + Boost/Alt above on sm+ */}
-              <div className="pointer-events-auto flex flex-col items-end gap-2 shrink-0">
+              {/* RIGHT THUMB: Climb/Descend + Sprint/Boost -> Blaster/Attack directly below Sprint -> [Holster] [Back] [Go] */}
+              <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 shrink-0">
                 {!insideInterior && !inRvCabin && (
-                  <div className="hidden sm:flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     {showVerticalArrows && (
                       <>
                         <button
@@ -3496,7 +3596,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                           onPointerUp={handleHoldEnd('descend')}
                           onPointerCancel={handleHoldEnd('descend')}
                           onLostPointerCapture={handleHoldEnd('descend')}
-                          className={`min-h-[44px] min-w-[46px] px-2.5 rounded-xl border inline-flex items-center justify-center text-xs font-medium active:scale-95 transition-transform touch-none ${
+                          className={`min-h-[42px] min-w-[40px] sm:min-h-[44px] sm:min-w-[46px] px-2 rounded-xl border inline-flex items-center justify-center text-xs font-medium active:scale-95 transition-transform touch-none ${
                             pressedMap.descend
                               ? 'bg-sky-500/35 border-sky-400 text-white'
                               : 'bg-[#090d14]/84 border-white/16 text-slate-200'
@@ -3511,7 +3611,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                           onPointerUp={handleHoldEnd('climb')}
                           onPointerCancel={handleHoldEnd('climb')}
                           onLostPointerCapture={handleHoldEnd('climb')}
-                          className={`min-h-[44px] min-w-[46px] px-2.5 rounded-xl border inline-flex items-center justify-center text-xs font-medium active:scale-95 transition-transform touch-none ${
+                          className={`min-h-[42px] min-w-[40px] sm:min-h-[44px] sm:min-w-[46px] px-2 rounded-xl border inline-flex items-center justify-center text-xs font-medium active:scale-95 transition-transform touch-none ${
                             pressedMap.climb
                               ? 'bg-sky-500/35 border-sky-400 text-white'
                               : 'bg-[#090d14]/84 border-white/16 text-slate-200'
@@ -3529,7 +3629,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                         e.stopPropagation();
                         onTriggerBoost();
                       }}
-                      className={`relative overflow-hidden min-h-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 transition-transform touch-none whitespace-nowrap ${
+                      className={`relative overflow-hidden min-h-[42px] sm:min-h-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 transition-transform touch-none whitespace-nowrap ${
                         boostActive
                           ? 'bg-amber-500/35 border-amber-300 text-white shadow-[0_0_18px_rgba(245,158,11,0.38)]'
                           : 'bg-[#090d14]/84 border-white/16 text-amber-200'
@@ -3542,7 +3642,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                           style={{ width: `${boostPct}%` }}
                         />
                       )}
-                      <Zap className="relative z-10 w-3.5 h-3.5" />
+                      <Zap className="relative z-10 w-3.5 h-3.5 shrink-0" />
                       <span className="relative z-10">
                         {boostActive
                           ? `${isWalking ? 'Бег' : 'Форсаж'} ${snapshot.boostRemainingSec.toFixed(1)}с`
@@ -3554,6 +3654,27 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   </div>
                 )}
 
+                {isWalking && !insideInterior && !inRvCabin && (
+                  <button
+                    type="button"
+                    onClick={onPerformAttack}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="min-h-[44px] px-3.5 rounded-xl border bg-rose-500/35 border-rose-400/70 text-rose-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-[0_0_16px_rgba(244,63,94,0.38)] active:scale-95 transition-transform touch-none whitespace-nowrap"
+                    aria-label="Атаковать"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+                    <span>
+                      {snapshot.rpg?.weaponHolstered
+                        ? 'Кулаки (Удар)'
+                        : snapshot.rpg?.playerStats?.weaponKind === 'lightsaber'
+                          ? 'Меч (Удар)'
+                          : snapshot.rpg?.playerStats?.weaponKind === 'blaster'
+                            ? 'Бластер (Огонь)'
+                            : 'Атака (Удар)'}
+                    </span>
+                  </button>
+                )}
+
                 <div className="flex items-end gap-1.5 sm:gap-2 shrink-0">
                   {isWalking && Boolean(snapshot.rpg?.playerEquipped?.weapon) && (
                     <button
@@ -3562,7 +3683,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                         e.stopPropagation();
                         onToggleWeaponHolstered();
                       }}
-                      className={`h-[64px] w-[66px] sm:w-[76px] rounded-2xl border text-xs font-semibold inline-flex flex-col items-center justify-center gap-1 shadow-xl active:scale-90 transition-transform touch-none shrink-0 ${
+                      className={`h-[58px] sm:h-[64px] w-[60px] sm:w-[76px] rounded-2xl border text-[11px] sm:text-xs font-semibold inline-flex flex-col items-center justify-center gap-1 shadow-xl active:scale-90 transition-transform touch-none shrink-0 ${
                         snapshot.rpg?.weaponHolstered
                           ? 'border-cyan-400/70 bg-cyan-600/35 text-cyan-50'
                           : 'border-amber-400/65 bg-amber-600/35 text-amber-50'
@@ -3580,7 +3701,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     onPointerUp={handleHoldEnd('brake')}
                     onPointerCancel={handleHoldEnd('brake')}
                     onLostPointerCapture={handleHoldEnd('brake')}
-                    className={`h-[64px] w-[62px] sm:w-[78px] rounded-2xl border text-xs font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
+                    className={`h-[58px] sm:h-[64px] w-[58px] sm:w-[78px] rounded-2xl border text-xs font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
                       pressedMap.brake
                         ? 'bg-rose-500/40 border-rose-400 text-white'
                         : 'bg-[#090d14]/84 border-white/16 text-slate-200'
@@ -3595,7 +3716,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     onPointerUp={handleHoldEnd('throttle')}
                     onPointerCancel={handleHoldEnd('throttle')}
                     onLostPointerCapture={handleHoldEnd('throttle')}
-                    className={`h-[64px] w-[74px] sm:w-[92px] rounded-2xl border text-sm font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
+                    className={`h-[58px] sm:h-[64px] w-[68px] sm:w-[92px] rounded-2xl border text-sm font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
                       pressedMap.throttle
                         ? isWalking || inRvCabin
                           ? 'bg-emerald-500/45 border-emerald-300 text-white'

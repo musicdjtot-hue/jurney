@@ -34,6 +34,7 @@ import { RpgCombatSystem } from './rpgCombat';
 import {
   canEquipOnTarget,
   computeRpgStats,
+  createEmptyEquipMap,
   createMythicOrangeLoot,
   createRpgItemFromTemplate,
   createStarterRpgData,
@@ -45,6 +46,7 @@ import {
 } from './rpgCatalog';
 import type {
   AudioSettings,
+  AutopilotMode,
   CabinThemeId,
   CompanionLocation,
   ControlInputs,
@@ -190,6 +192,7 @@ export class CoruscantEngine {
     steerLeft: false,
     steerRight: false,
     steerAxis: 0,
+    pitchAxis: 0,
     climb: false,
     descend: false,
     boost: false,
@@ -216,6 +219,8 @@ export class CoruscantEngine {
   private lookPitch = 0;
   private targetLookYaw = 0;
   private targetLookPitch = 0;
+  private lookStickX = 0;
+  private lookStickY = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -247,6 +252,8 @@ export class CoruscantEngine {
   private prevBoostInput = false;
 
   private autopilotActive = false;
+  private autopilotMode: AutopilotMode = 'off';
+  private cruiseCityPhase = 0;
   private autopilotQuestId: string | null = null;
   private autopilotArrivingStop = false;
   private autopilotStatusText: string | null = null;
@@ -263,6 +270,7 @@ export class CoruscantEngine {
     steerLeft: false,
     steerRight: false,
     steerAxis: 0,
+    pitchAxis: 0,
     climb: false,
     descend: false,
     boost: false,
@@ -273,6 +281,7 @@ export class CoruscantEngine {
     steerLeft: false,
     steerRight: false,
     steerAxis: 0,
+    pitchAxis: 0,
     climb: false,
     descend: false,
     boost: false,
@@ -580,6 +589,11 @@ export class CoruscantEngine {
     return target;
   }
 
+  public setLookStick(x: number, y: number): void {
+    this.lookStickX = THREE.MathUtils.clamp(x, -1, 1);
+    this.lookStickY = THREE.MathUtils.clamp(y, -1, 1);
+  }
+
   public updateGameplaySettings(
     partial: Partial<GameplaySettings> & { lootAutoCollect?: Partial<LootAutoCollectSettings> },
   ): void {
@@ -587,8 +601,13 @@ export class CoruscantEngine {
       typeof partial.bossSpawnIntervalMin === 'number' && Number.isFinite(partial.bossSpawnIntervalMin)
         ? Math.max(5, Math.min(60, Math.round(partial.bossSpawnIntervalMin)))
         : this.gameplaySettings.bossSpawnIntervalMin;
+    const nextSens =
+      typeof partial.lookStickSensitivity === 'number' && Number.isFinite(partial.lookStickSensitivity)
+        ? Number(THREE.MathUtils.clamp(partial.lookStickSensitivity, 0.4, 2.2).toFixed(2))
+        : this.gameplaySettings.lookStickSensitivity;
     this.gameplaySettings = {
       bossSpawnIntervalMin: nextMin,
+      lookStickSensitivity: nextSens,
       lootAutoCollect: {
         ...this.gameplaySettings.lootAutoCollect,
         ...(partial.lootAutoCollect ?? {}),
@@ -790,13 +809,21 @@ export class CoruscantEngine {
     }
 
     const targetEquipped = target === 'player' ? this.playerEquipped : this.companionEquipped;
-    const prev = targetEquipped[item.slot];
-    targetEquipped[item.slot] = item;
+    let equipSlot: RpgSlot = item.slot;
+    if (equipSlot === 'ring1' || equipSlot === 'ring2') {
+      if (!targetEquipped.ring1) {
+        equipSlot = 'ring1';
+      } else if (!targetEquipped.ring2) {
+        equipSlot = 'ring2';
+      }
+    }
+    const prev = targetEquipped[equipSlot];
+    targetEquipped[equipSlot] = item;
     sourceBag.splice(idx, 1);
     if (prev) {
       preferredBag.push(prev);
     }
-    if (target === 'player' && item.slot === 'weapon' && this.weaponHolstered) {
+    if (target === 'player' && equipSlot === 'weapon' && this.weaponHolstered) {
       this.weaponHolstered = false;
     }
     this.syncRpgAppearance();
@@ -861,7 +888,7 @@ export class CoruscantEngine {
     if (questId) {
       this.selectQuest(questId);
     }
-    if (!this.autopilotActive) {
+    if (this.autopilotMode !== 'quest') {
       this.toggleAutopilot();
       return;
     }
@@ -880,20 +907,7 @@ export class CoruscantEngine {
     );
   }
 
-  public toggleAutopilot(): void {
-    if (this.interiorMode !== 'none' || this.physics.isWalking) {
-      this.autopilotActive = false;
-      this.autopilotArrivingStop = false;
-      this.autopilotStatusText = null;
-      return;
-    }
-    if (this.autopilotActive) {
-      this.autopilotActive = false;
-      this.autopilotArrivingStop = false;
-      this.autopilotStatusText = null;
-      this.quests.showToast('Автопилот отключён', 2.2);
-      return;
-    }
+  private alignAutopilotRoadDir(): void {
     const pos = this.physics.position;
     const cx = Math.round(pos.x / 320);
     const cz = Math.round(pos.z / 320);
@@ -916,20 +930,77 @@ export class CoruscantEngine {
         bestIdx = d.idx;
       }
     }
-    if (!this.engineRunning) {
-      this.engineRunning = true;
-      this.audio.playEngineIgnition(true);
-    }
     this.autopilotDirIndex = bestIdx;
     this.autopilotLastIntersectionKey = '';
-    this.autopilotActive = true;
-    this.autopilotArrivingStop = false;
-    this.autopilotQuestId = this.quests.getActiveQuestId();
     this.autopilotStuckTimer = 0;
     this.autopilotAvoidTimer = 0;
     this.autopilotLastPosX = pos.x;
     this.autopilotLastPosZ = pos.z;
+  }
 
+  public toggleCruiseAutopilot(): void {
+    if (this.interiorMode !== 'none' || this.physics.isWalking) {
+      this.autopilotMode = 'off';
+      this.autopilotActive = false;
+      this.autopilotArrivingStop = false;
+      this.autopilotStatusText = null;
+      return;
+    }
+    if (this.autopilotMode === 'cruise') {
+      this.autopilotMode = 'off';
+      this.autopilotActive = false;
+      this.autopilotArrivingStop = false;
+      this.autopilotStatusText = null;
+      this.quests.showToast('Круиз-автопилот отключён', 2.2);
+      return;
+    }
+    if (!this.engineRunning) {
+      this.engineRunning = true;
+      this.audio.playEngineIgnition(true);
+    }
+    this.alignAutopilotRoadDir();
+    this.autopilotMode = 'cruise';
+    this.autopilotActive = true;
+    this.autopilotArrivingStop = false;
+    this.autopilotQuestId = null;
+
+    const fs = this.physics.flightState;
+    if (fs === 'space' || fs === 'orbit') {
+      this.quests.showToast('Круиз · Медитативный полёт в космосе', 3.2);
+    } else if (fs === 'flight' || fs === 'ascending') {
+      this.quests.showToast('Круиз · Медитативное парение над дорогами и городом', 3.4);
+    } else {
+      this.quests.showToast('Круиз · Медитативная поездка по дорогам', 3.2);
+    }
+  }
+
+  public toggleAutopilot(): void {
+    if (this.interiorMode !== 'none' || this.physics.isWalking) {
+      this.autopilotMode = 'off';
+      this.autopilotActive = false;
+      this.autopilotArrivingStop = false;
+      this.autopilotStatusText = null;
+      return;
+    }
+    if (this.autopilotMode === 'quest') {
+      this.autopilotMode = 'off';
+      this.autopilotActive = false;
+      this.autopilotArrivingStop = false;
+      this.autopilotStatusText = null;
+      this.quests.showToast('Автопилот отключён', 2.2);
+      return;
+    }
+    if (!this.engineRunning) {
+      this.engineRunning = true;
+      this.audio.playEngineIgnition(true);
+    }
+    this.alignAutopilotRoadDir();
+    this.autopilotMode = 'quest';
+    this.autopilotActive = true;
+    this.autopilotArrivingStop = false;
+    this.autopilotQuestId = this.quests.getActiveQuestId();
+
+    const pos = this.physics.position;
     const guidance = this.quests.getActiveQuestGuidance(
       this.physics.activePlanetId,
       pos,
@@ -1039,6 +1110,8 @@ export class CoruscantEngine {
     this.rvPlayerLocalPos.set(0, 0.195, 1.05);
     this.rvLookYaw = Math.PI;
     this.rvLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
     this.rvWalkBob = 0;
     this.camera.position.set(0, 1.66, 1.05);
     this.camera.rotation.set(0, Math.PI, 0);
@@ -1065,6 +1138,8 @@ export class CoruscantEngine {
     this.lookPitch = 0;
     this.targetLookYaw = 0;
     this.targetLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
     this.camera.position.set(
       -0.42,
       this.cabinSeatsReclined ? 0.87 : 1.13,
@@ -1259,6 +1334,7 @@ export class CoruscantEngine {
     this.audio.unlockFromGesture();
     this.engineRunning = !this.engineRunning;
     if (!this.engineRunning) {
+      this.autopilotMode = 'off';
       this.autopilotActive = false;
       this.autopilotArrivingStop = false;
       this.autopilotStatusText = null;
@@ -1514,9 +1590,11 @@ export class CoruscantEngine {
     this.rpgHp = defRpg.hp;
     this.playerInventory = [...defRpg.playerInventory];
     this.companionInventory = [...defRpg.companionInventory];
-    this.playerEquipped = { ...defRpg.playerEquipped };
-    this.companionEquipped = { ...defRpg.companionEquipped };
+    this.playerEquipped = { ...createEmptyEquipMap(), ...defRpg.playerEquipped };
+    this.companionEquipped = { ...createEmptyEquipMap(), ...defRpg.companionEquipped };
     this.weaponHolstered = false;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
     this.planetMonsterCoord = null;
     this.planetMonsterCooldown = this.gameplaySettings.bossSpawnIntervalMin * 60;
     this.syncRpgAppearance();
@@ -1529,6 +1607,7 @@ export class CoruscantEngine {
     this.roadsideCooldown = 9;
     this.passengerFarewellTimer = 0;
     this.hasCompanion = true;
+    this.autopilotMode = 'off';
     this.autopilotActive = false;
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
@@ -1603,6 +1682,7 @@ export class CoruscantEngine {
       this.interiorLabel = null;
       this.activeSeat = null;
     }
+    this.autopilotMode = 'off';
     this.autopilotActive = false;
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
@@ -1663,12 +1743,12 @@ export class CoruscantEngine {
         this.companionInventory = [...initRpg.companionInventory];
       }
       this.playerEquipped = {
+        ...createEmptyEquipMap(),
         ...rpgData.playerEquipped,
-        earrings: rpgData.playerEquipped?.earrings ?? null,
       };
       this.companionEquipped = {
+        ...createEmptyEquipMap(),
         ...rpgData.companionEquipped,
-        earrings: rpgData.companionEquipped?.earrings ?? null,
       };
       // Migrate legacy equipped role-locked gear to proper bags
       if (this.playerEquipped.weapon && !canEquipOnTarget(this.playerEquipped.weapon, 'player')) {
@@ -1688,10 +1768,12 @@ export class CoruscantEngine {
       this.rpgHp = initRpg.hp;
       this.playerInventory = [...initRpg.playerInventory];
       this.companionInventory = [...initRpg.companionInventory];
-      this.playerEquipped = { ...initRpg.playerEquipped };
-      this.companionEquipped = { ...initRpg.companionEquipped };
+      this.playerEquipped = { ...createEmptyEquipMap(), ...initRpg.playerEquipped };
+      this.companionEquipped = { ...createEmptyEquipMap(), ...initRpg.companionEquipped };
       this.weaponHolstered = false;
     }
+    this.lookStickX = 0;
+    this.lookStickY = 0;
     this.syncRpgAppearance();
     this.cockpit.setVehicleModel('coupe');
     this.prevFlightState = this.physics.flightState;
@@ -1797,6 +1879,24 @@ export class CoruscantEngine {
     if (!this.roadsideChat) return;
     const opt = this.roadsideChat.options.find((o) => o.id === optionId);
     if (!opt) return;
+    if (opt.acceptRide) {
+      this.quests.startRoadsidePassengerRide(
+        this.physics.activePlanetId,
+        opt.acceptRide.passengerName,
+        opt.acceptRide.dropoffName,
+        opt.acceptRide.dropoffX,
+        opt.acceptRide.dropoffZ,
+        opt.acceptRide.reward,
+      );
+      this.audio.playDoorLatch(false);
+      this.rpgCombat.setRoadsideNpc(false);
+      this.roadsideChat = {
+        ...this.roadsideChat,
+        repliedText: opt.reply,
+      };
+      this.saveGame(false);
+      return;
+    }
     this.roadsideChat = {
       ...this.roadsideChat,
       repliedText: opt.reply,
@@ -1847,6 +1947,7 @@ export class CoruscantEngine {
     }
 
     let rooftopClub: RooftopClubInfo | null = null;
+    let lowHoverExit = false;
     if (this.physics.flightState === 'flight') {
       rooftopClub = this.world.getRooftopClubUnder(
         this.physics.position.x,
@@ -1854,12 +1955,19 @@ export class CoruscantEngine {
         this.physics.position.y,
         4.5,
       );
-      if (!rooftopClub) {
-        this.quests.showToast('Зависните над крышей клуба с бассейном, чтобы выйти в небе', 2.8);
-        return;
-      }
-      if (speedKmh >= 16) {
-        this.quests.showToast('Притормозите автодом над крышей перед выходом', 2.6);
+      if (rooftopClub) {
+        if (speedKmh >= 16) {
+          this.quests.showToast('Притормозите автодом над крышей перед выходом', 2.6);
+          return;
+        }
+      } else if (this.physics.position.y <= 14) {
+        if (speedKmh >= 18) {
+          this.quests.showToast('Притормозите парящий автодом перед выходом', 2.6);
+          return;
+        }
+        lowHoverExit = true;
+      } else {
+        this.quests.showToast('Спуститесь ниже (до 14 м) или зависните над крышей клуба, чтобы выйти', 3.0);
         return;
       }
     }
@@ -1880,7 +1988,9 @@ export class CoruscantEngine {
             halfD: rooftopClub.halfD,
           },
         })
-      : this.physics.exitVehicle();
+      : lowHoverExit
+        ? this.physics.exitVehicle({ allowHoverExit: true, floorY: 0 })
+        : this.physics.exitVehicle();
     if (!exited) return;
 
     this.audio.playDoorLatch(true);
@@ -1893,11 +2003,15 @@ export class CoruscantEngine {
     this.lookPitch = 0;
     this.targetLookYaw = 0;
     this.targetLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
     if (rooftopClub) {
       this.quests.showToast(
         `Вы на крыше: ${rooftopClub.name} · Автодом парит рядом`,
         3.4,
       );
+    } else if (lowHoverExit) {
+      this.quests.showToast('Вы вышли из парящего автодома · Он ждёт рядом в воздухе', 3.2);
     }
   }
 
@@ -1919,6 +2033,8 @@ export class CoruscantEngine {
     this.lookPitch = 0;
     this.targetLookYaw = 0;
     this.targetLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
   }
 
   public toggleWalkVehicle(): void {
@@ -2080,6 +2196,7 @@ export class CoruscantEngine {
   }
 
   private enterInterior(mode: 'cafe' | 'hotel' | 'observatory' | 'serbos', label: string): void {
+    this.autopilotMode = 'off';
     this.autopilotActive = false;
     if (!this.physics.isWalking) {
       if (!this.physics.exitVehicle()) return;
@@ -2117,6 +2234,8 @@ export class CoruscantEngine {
     this.lookPitch = 0;
     this.targetLookYaw = 0;
     this.targetLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
 
     if (mode === 'cafe') {
       this.quests.showToast(`Вы зашли в ${label}`, 2.8);
@@ -2169,6 +2288,8 @@ export class CoruscantEngine {
     this.lookPitch = 0;
     this.targetLookYaw = 0;
     this.targetLookPitch = 0;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
 
     if (this.enteredFromCar) {
       this.enteredFromCar = false;
@@ -2982,8 +3103,59 @@ export class CoruscantEngine {
       this.gameplaySettings.lootAutoCollect,
     );
 
-    // Cancel autopilot ONLY on manual driver controls, walking outside, or entering interior
-    // NOTE: Flying, entering orbit/space, and walking around the rear RV mini-home NEVER cancel autopilot!
+    const stickSens = this.gameplaySettings.lookStickSensitivity || 1.0;
+    const stickActive = Math.hypot(this.lookStickX, this.lookStickY) > 0.04;
+
+    if (isWalking) {
+      if (stickActive) {
+        if (insideInterior && this.interiorPose !== 'stand') {
+          this.targetLookYaw = THREE.MathUtils.clamp(
+            this.targetLookYaw - this.lookStickX * 2.0 * stickSens * delta,
+            -1.65,
+            1.65,
+          );
+          this.targetLookPitch = THREE.MathUtils.clamp(
+            this.targetLookPitch - this.lookStickY * 1.6 * stickSens * delta,
+            -0.55,
+            0.85,
+          );
+        } else {
+          this.physics.walkerHeading -= this.lookStickX * 2.2 * stickSens * delta;
+          this.physics.walkerPitch = THREE.MathUtils.clamp(
+            this.physics.walkerPitch - this.lookStickY * 1.8 * stickSens * delta,
+            -1.05,
+            1.05,
+          );
+        }
+      }
+    } else if (this.isInRvCabin) {
+      if (stickActive) {
+        this.rvLookYaw -= this.lookStickX * 2.1 * stickSens * delta;
+        this.rvLookPitch = THREE.MathUtils.clamp(
+          this.rvLookPitch - this.lookStickY * 1.7 * stickSens * delta,
+          -0.95,
+          0.95,
+        );
+      }
+    } else if (stickActive) {
+      const isAirOrSpace = this.physics.flightState !== 'road';
+      const maxYaw = isAirOrSpace ? 1.85 : 1.35;
+      const minPitch = isAirOrSpace ? -0.45 : -0.35;
+      const maxPitch = isAirOrSpace ? 0.72 : 0.52;
+      this.targetLookYaw = THREE.MathUtils.clamp(
+        this.targetLookYaw - this.lookStickX * 1.45 * stickSens * delta,
+        -1.85,
+        maxYaw,
+      );
+      this.targetLookPitch = THREE.MathUtils.clamp(
+        this.targetLookPitch - this.lookStickY * 1.15 * stickSens * delta,
+        minPitch,
+        maxPitch,
+      );
+    }
+
+    // Cancel autopilot ONLY on manual driving controls, walking outside, or entering interior
+    // NOTE: Looking around with stick, altitude adjust, flight toggle, and RV mini-home NEVER cancel autopilot!
     if (this.autopilotActive) {
       const manualDriverInput =
         !this.isInRvCabin &&
@@ -2993,11 +3165,16 @@ export class CoruscantEngine {
           this.inputs.steerRight ||
           Math.abs(this.inputs.steerAxis) > 0.16);
       if (manualDriverInput || insideInterior || this.physics.isWalking) {
+        const wasCruise = this.autopilotMode === 'cruise';
+        this.autopilotMode = 'off';
         this.autopilotActive = false;
         this.autopilotArrivingStop = false;
         this.autopilotStatusText = null;
         if (manualDriverInput) {
-          this.quests.showToast('Автопилот передал управление вам', 2.0);
+          this.quests.showToast(
+            wasCruise ? 'Круиз передал управление вам' : 'Автопилот передал управление вам',
+            2.0,
+          );
         }
       }
     }
@@ -3017,12 +3194,35 @@ export class CoruscantEngine {
       this.quests.showToast('Двигатель заглушён — запустите его во вкладке «Салон»', 2.8);
     }
 
-    let driveInputs: ControlInputs = this.isInRvCabin ? this.rvIdleInputs : this.inputs;
+    let driveInputs: ControlInputs;
     if (this.autopilotActive) {
       this.updateAutopilot(delta, activeCfg, walkObstacles);
-      driveInputs = this.autopilotInputs;
+      driveInputs = {
+        ...this.autopilotInputs,
+        climb: this.autopilotInputs.climb || (!this.isInRvCabin && this.inputs.climb),
+        descend: this.autopilotInputs.descend || (!this.isInRvCabin && this.inputs.descend),
+      };
+    } else if (this.isInRvCabin) {
+      this.autopilotStatusText = null;
+      driveInputs = this.rvIdleInputs;
+    } else if (isWalking) {
+      this.autopilotStatusText = null;
+      // Walking uses lookStick directly for yaw/pitch above; avoid double-turning via physics steerAxis
+      driveInputs = {
+        ...this.inputs,
+        steerAxis: 0,
+        pitchAxis: 0,
+      };
     } else {
       this.autopilotStatusText = null;
+      const steerGain = THREE.MathUtils.clamp(0.65 + stickSens * 0.35, 0.7, 1.35);
+      const stickSteer = stickActive ? -this.lookStickX * steerGain : 0;
+      const stickPitch = stickActive ? -this.lookStickY * steerGain : 0;
+      driveInputs = {
+        ...this.inputs,
+        steerAxis: THREE.MathUtils.clamp(this.inputs.steerAxis + stickSteer, -1, 1),
+        pitchAxis: THREE.MathUtils.clamp((this.inputs.pitchAxis ?? 0) + stickPitch, -1.4, 1.4),
+      };
     }
 
     this.physics.update(
@@ -3192,6 +3392,7 @@ export class CoruscantEngine {
     } else {
       const shouldAutoCenter =
         !this.autopilotActive &&
+        !stickActive &&
         (throttleJustPressed ||
           (this.lookPointerId === null &&
             (throttleOrBoost || (speedDelta > 0.05 && Math.abs(this.physics.forwardSpeed) > 6))));
@@ -3202,7 +3403,11 @@ export class CoruscantEngine {
       }
 
       const lookSpeed =
-        throttleOrBoost && this.lookPointerId === null ? 8.2 : this.lookPointerId !== null ? 14 : 4.5;
+        throttleOrBoost && this.lookPointerId === null && !stickActive
+          ? 8.2
+          : this.lookPointerId !== null || stickActive
+            ? 14
+            : 4.5;
       this.lookYaw = THREE.MathUtils.damp(this.lookYaw, this.targetLookYaw, lookSpeed, delta);
       this.lookPitch = THREE.MathUtils.damp(this.lookPitch, this.targetLookPitch, lookSpeed, delta);
 
@@ -3473,11 +3678,18 @@ export class CoruscantEngine {
           )
         : null;
     const canHoverExitOnRooftop = Boolean(hoverClubUnder && speedKmhHover < 16);
+    const canHoverExitLow =
+      !insideInterior &&
+      !isWalking &&
+      !inSpaceView &&
+      this.physics.flightState === 'flight' &&
+      this.physics.position.y <= 14 &&
+      speedKmhHover < 18;
     const canExitVehicle =
       !insideInterior &&
       !isWalking &&
       !inSpaceView &&
-      (this.physics.flightState === 'road' || canHoverExitOnRooftop);
+      (this.physics.flightState === 'road' || canHoverExitOnRooftop || canHoverExitLow);
 
     // Roadside car window conversation (ONLY on road when stationary, in front cab, and windows NOT tinted)
     const canRoadsideTalk =
@@ -3503,31 +3715,92 @@ export class CoruscantEngine {
       if (!this.roadsideChat) {
         this.roadsideCooldown -= delta;
         if (this.roadsideCooldown <= 0) {
-          this.roadsideCooldown = 28 + Math.random() * 14;
+          this.roadsideCooldown = 26 + Math.random() * 14;
+          const lms = this.world.getLandmarks();
+          const dropLm = lms[Math.floor(Math.random() * Math.max(1, lms.length))];
+          const dropName = dropLm ? dropLm.name : 'Аэро-квартал';
+          const dropX = dropLm ? dropLm.x : Math.round(this.physics.position.x / 320) * 320 + 320;
+          const dropZ = dropLm ? dropLm.z : Math.round(this.physics.position.z / 320) * 320 - 320;
+          const hasPassQuest = Boolean(this.quests.getPassengerQuestState());
+
           const prompts: Omit<RoadsideChatState, 'repliedText'>[] = [
             {
               npcName: 'Прохожий Артём',
-              prompt: '«Привет! Ого, какой крутой автодом! Подскажите, вы далеко направляетесь?»',
-              options: [
-                { id: 'space', label: 'На орбиту и другие планеты!', reply: '«Круто! Передавайте привет звёздам и удачной дороги!»' },
-                { id: 'coffee', label: 'Просто катаемся по городу', reply: '«Правильный настрой! Загляните на крышу клуба с бассейном!»' },
-              ],
+              prompt: hasPassQuest
+                ? '«Привет! Ого, какой крутой автодом! Подскажите, вы далеко направляетесь?»'
+                : `«Привет! Ого, какой мини-дом на колёсах! Не подбросите до «${dropName}»? Заплачу 140 ✦!»`,
+              options: hasPassQuest
+                ? [
+                    { id: 'space', label: 'На орбиту и другие планеты!', reply: '«Круто! Передавайте привет звёздам и удачной дороги!»' },
+                    { id: 'coffee', label: 'Просто катаемся по городу', reply: '«Правильный настрой! Загляните на крышу клуба с бассейном!»' },
+                  ]
+                : [
+                    {
+                      id: 'ride_artem',
+                      label: `Подвезти до «${dropName}» (+140 ✦)`,
+                      reply: '«Ух ты, внутри так уютно! Устраиваюсь в мини-доме, погнали!»',
+                      acceptRide: {
+                        passengerName: 'Артём',
+                        dropoffName: dropName,
+                        dropoffX: dropX,
+                        dropoffZ: dropZ,
+                        reward: 140,
+                      },
+                    },
+                    { id: 'space', label: 'Мы держим путь в сторону орбиты', reply: '«Понял, удачного полёта вам!»' },
+                  ],
             },
             {
               npcName: 'Горожанка Лера',
-              prompt: '«Извините, а внутри сзади правда полноценный мини-дом с душем и кроватью?»',
-              options: [
-                { id: 'yes', label: 'Да, и даже панорамный люк!', reply: '«Фантастика! Настоящая квартира с крыльями!»' },
-                { id: 'wave', label: 'Хотите пожелать хорошего пути?', reply: '«Счастливого пути вам обоим! Берегите друг друга!»' },
-              ],
+              prompt: hasPassQuest
+                ? '«Извините, а внутри сзади правда полноценный мини-дом с душем и кроватью?»'
+                : `«Ой, а у вас сзади правда уютный мини-дом? Подвезёте меня к «${dropName}»? С меня 160 ✦!»`,
+              options: hasPassQuest
+                ? [
+                    { id: 'yes', label: 'Да, и даже панорамный люк!', reply: '«Фантастика! Настоящая квартира с крыльями!»' },
+                    { id: 'wave', label: 'Хотите пожелать хорошего пути?', reply: '«Счастливого пути вам обоим! Берегите друг друга!»' },
+                  ]
+                : [
+                    {
+                      id: 'ride_lera',
+                      label: `Садись в мини-дом! (+160 ✦)`,
+                      reply: '«Спасибо огромное! Можно я пока посмотрю телевизор сзади?»',
+                      acceptRide: {
+                        passengerName: 'Лера',
+                        dropoffName: dropName,
+                        dropoffX: dropX,
+                        dropoffZ: dropZ,
+                        reward: 160,
+                      },
+                    },
+                    { id: 'yes', label: 'Да, и даже панорамный люк!', reply: '«Фантастика! Настоящая квартира с крыльями!»' },
+                  ],
             },
             {
               npcName: 'Механик Кирилл',
-              prompt: `«На ${activePlanetCfg.name} сегодня атмосферно! Проверить давление репульсоров?»`,
-              options: [
-                { id: 'ok', label: 'Всё в норме, спасибо!', reply: '«Тогда счастливого полёта, кэп!»' },
-                { id: 'club', label: 'Где тут можно отдохнуть?', reply: '«Зависни над плоской крышей высотки — там клубы с бассейнами!»' },
-              ],
+              prompt: hasPassQuest
+                ? `«На ${activePlanetCfg.name} сегодня атмосферно! Проверить давление репульсоров?»`
+                : `«На ${activePlanetCfg.name} сегодня ветрено! Подкинете до «${dropName}»? Дам 150 ✦ и почищу контакты!»`,
+              options: hasPassQuest
+                ? [
+                    { id: 'ok', label: 'Всё в норме, спасибо!', reply: '«Тогда счастливого полёта, кэп!»' },
+                    { id: 'club', label: 'Где тут можно отдохнуть?', reply: '«Зависни над плоской крышей высотки — там клубы с бассейнами!»' },
+                  ]
+                : [
+                    {
+                      id: 'ride_kirill',
+                      label: `Запрыгивай в салон! (+150 ✦)`,
+                      reply: '«Отличный аппарат! Располагаюсь в мини-доме, едем!»',
+                      acceptRide: {
+                        passengerName: 'Механик Кирилл',
+                        dropoffName: dropName,
+                        dropoffX: dropX,
+                        dropoffZ: dropZ,
+                        reward: 150,
+                      },
+                    },
+                    { id: 'ok', label: 'Всё в норме, спасибо!', reply: '«Тогда счастливого полёта, кэп!»' },
+                  ],
             },
           ];
           const picked = prompts[Math.floor(Math.random() * prompts.length)];
@@ -3978,6 +4251,7 @@ export class CoruscantEngine {
         companionRvActivity: this.companionLocation === 'rv' ? this.rvCompActivity : null,
         pedestriansHitCount: this.quests.pedestriansHitCount,
         autopilotActive: this.autopilotActive,
+        autopilotMode: this.autopilotMode,
         canToggleAutopilot,
         autopilotStatusText: this.autopilotStatusText,
         cabinTempC: 22,
@@ -4067,7 +4341,11 @@ export class CoruscantEngine {
     return sites[0];
   }
 
-  private runRoadCruiseFallback(): void {
+  private runRoadCruiseFallback(
+    delta: number,
+    walkObstacles: BuildingFootprint[],
+    meditativePace = false,
+  ): void {
     const pos = this.physics.position;
     const cx = Math.round(pos.x / 320);
     const cz = Math.round(pos.z / 320);
@@ -4087,7 +4365,7 @@ export class CoruscantEngine {
       const turns = dirs.filter(
         (d) => d.ok && d.idx !== opposite && d.idx !== this.autopilotDirIndex,
       );
-      if (!forwardOk || (turns.length > 0 && Math.abs(cx * 7 + cz * 13) % 5 === 0)) {
+      if (!forwardOk || (turns.length > 0 && Math.abs(cx * 7 + cz * 13) % 4 === 0)) {
         const pick =
           turns[Math.abs(cx + cz) % Math.max(1, turns.length)] ??
           dirs.find((d) => d.ok) ??
@@ -4110,11 +4388,175 @@ export class CoruscantEngine {
     while (headingErr > Math.PI) headingErr -= Math.PI * 2;
     while (headingErr < -Math.PI) headingErr += Math.PI * 2;
 
+    if (this.autopilotAvoidTimer > 0) {
+      this.autopilotAvoidTimer = Math.max(0, this.autopilotAvoidTimer - delta);
+    } else if (this.physics.flightState === 'road') {
+      const fwdX = -Math.sin(this.physics.heading);
+      const fwdZ = -Math.cos(this.physics.heading);
+      const rightX = Math.cos(this.physics.heading);
+      const rightZ = -Math.sin(this.physics.heading);
+      for (let i = 0; i < walkObstacles.length; i++) {
+        const b = walkObstacles[i];
+        const bdx = b.x - pos.x;
+        const bdz = b.z - pos.z;
+        const ahead = bdx * fwdX + bdz * fwdZ;
+        const lateral = bdx * rightX + bdz * rightZ;
+        if (ahead > 0 && ahead < b.halfD + 17 && Math.abs(lateral) < b.halfW + 6.5) {
+          this.autopilotAvoidDir = lateral >= 0 ? 1 : -1;
+          this.autopilotAvoidTimer = 0.85;
+          break;
+        }
+      }
+    }
+
     const speedNowKmh = Math.abs(this.physics.forwardSpeed) * 3.6;
-    this.autopilotInputs.throttle = speedNowKmh < 64;
-    this.autopilotInputs.brake = speedNowKmh > 74;
-    this.autopilotInputs.steerAxis = THREE.MathUtils.clamp(headingErr * 2.1, -1, 1);
-    this.autopilotStatusText = 'Автопилот · Круиз по проспекту';
+    const targetLow = meditativePace ? 46 : 62;
+    const targetHigh = meditativePace ? 56 : 72;
+    this.autopilotInputs.throttle = speedNowKmh < targetLow;
+    this.autopilotInputs.brake = speedNowKmh > targetHigh;
+    this.autopilotInputs.steerAxis =
+      this.autopilotAvoidTimer > 0
+        ? this.autopilotAvoidDir * 0.82
+        : THREE.MathUtils.clamp(headingErr * 2.0, -1, 1);
+
+    if (this.physics.flightState === 'road') {
+      const movedSince = Math.hypot(pos.x - this.autopilotLastPosX, pos.z - this.autopilotLastPosZ);
+      if (movedSince < 0.45 && speedNowKmh < 8) {
+        this.autopilotStuckTimer += delta;
+        if (this.autopilotStuckTimer > 1.5) {
+          this.autopilotStuckTimer = 0;
+          this.autopilotAvoidDir = this.autopilotAvoidDir >= 0 ? -1 : 1;
+          this.autopilotAvoidTimer = 1.1;
+          this.autopilotInputs.brake = true;
+          this.autopilotInputs.throttle = false;
+        }
+      } else {
+        this.autopilotStuckTimer = 0;
+        this.autopilotLastPosX = pos.x;
+        this.autopilotLastPosZ = pos.z;
+      }
+    }
+
+    this.autopilotStatusText = meditativePace
+      ? 'Круиз · Медитативная поездка по дорогам'
+      : 'Автопилот · Круиз по проспекту';
+  }
+
+  private runCruiseAutopilot(
+    delta: number,
+    activeCfg: PlanetConfig,
+    walkObstacles: BuildingFootprint[],
+  ): void {
+    const inp = this.autopilotInputs;
+    const fs = this.physics.flightState;
+    const pos = this.physics.position;
+
+    if (fs === 'space') {
+      this.cruiseCityPhase += delta * 0.14;
+      _apSpaceVec.subVectors(this.nearestPlanet.spacePos, this.physics.spacePos);
+      const dist = _apSpaceVec.length();
+      if (dist > 4400) {
+        const desiredHeading = Math.atan2(-_apSpaceVec.x, -_apSpaceVec.z);
+        let headingErr = desiredHeading - this.physics.heading;
+        while (headingErr > Math.PI) headingErr -= Math.PI * 2;
+        while (headingErr < -Math.PI) headingErr += Math.PI * 2;
+        inp.steerAxis = THREE.MathUtils.clamp(headingErr * 1.6, -0.7, 0.7);
+      } else {
+        inp.steerAxis = Math.sin(this.cruiseCityPhase) * 0.24;
+      }
+      inp.throttle = this.physics.spaceSpeed < 54;
+      inp.brake = this.physics.spaceSpeed > 66;
+      this.autopilotStatusText = 'Круиз · Медитативный полёт в космосе';
+      return;
+    }
+
+    if (fs === 'orbit') {
+      inp.throttle = this.physics.spaceSpeed < 28;
+      inp.brake = this.physics.spaceSpeed > 36;
+      inp.steerAxis = 0.08;
+      this.autopilotStatusText = `Круиз · Орбита ${activeCfg.name}`;
+      return;
+    }
+
+    if (fs === 'descending' || fs === 'entering') {
+      this.runRoadCruiseFallback(delta, walkObstacles, true);
+      this.autopilotStatusText = 'Круиз · Плавное снижение на дорогу';
+      return;
+    }
+
+    if (fs === 'ascending' || fs === 'flight') {
+      this.cruiseCityPhase += delta * 0.11;
+      const speedKmh = Math.abs(this.physics.forwardSpeed) * 3.6;
+
+      // Low hover (< 36m) tracks the planet's road avenues smoothly; higher altitude tours the city skyline
+      const lowRoadHover = pos.y < 36;
+      if (lowRoadHover) {
+        this.runRoadCruiseFallback(delta, walkObstacles, true);
+        if (pos.y < 12) {
+          inp.climb = true;
+        }
+        // Climb cleanly over any tall obstruction directly ahead on the avenue
+        const fwdX = -Math.sin(this.physics.heading);
+        const fwdZ = -Math.cos(this.physics.heading);
+        const rightX = Math.cos(this.physics.heading);
+        const rightZ = -Math.sin(this.physics.heading);
+        for (let i = 0; i < walkObstacles.length; i++) {
+          const b = walkObstacles[i];
+          const bdx = b.x - pos.x;
+          const bdz = b.z - pos.z;
+          const ahead = bdx * fwdX + bdz * fwdZ;
+          const lateral = bdx * rightX + bdz * rightZ;
+          if (ahead > 0 && ahead < b.halfD + 38 && Math.abs(lateral) < b.halfW + 9 && pos.y < b.height + 9) {
+            inp.climb = true;
+            break;
+          }
+        }
+        inp.throttle = speedKmh < 52;
+        inp.brake = speedKmh > 64;
+        this.autopilotStatusText = 'Круиз · Парение над дорогами';
+        return;
+      }
+
+      // City-wide scenic aerial glide over skyscrapers and districts
+      const distFromCore = Math.hypot(pos.x, pos.z);
+      let steerCmd = Math.sin(this.cruiseCityPhase) * 0.24;
+      if (distFromCore > 1250) {
+        const desiredHeading = Math.atan2(pos.x, pos.z);
+        let headingErr = desiredHeading - this.physics.heading;
+        while (headingErr > Math.PI) headingErr -= Math.PI * 2;
+        while (headingErr < -Math.PI) headingErr += Math.PI * 2;
+        steerCmd = THREE.MathUtils.clamp(headingErr * 1.4, -0.75, 0.75);
+      }
+
+      const fwdX = -Math.sin(this.physics.heading);
+      const fwdZ = -Math.cos(this.physics.heading);
+      const rightX = Math.cos(this.physics.heading);
+      const rightZ = -Math.sin(this.physics.heading);
+      for (let i = 0; i < walkObstacles.length; i++) {
+        const b = walkObstacles[i];
+        const bdx = b.x - pos.x;
+        const bdz = b.z - pos.z;
+        const ahead = bdx * fwdX + bdz * fwdZ;
+        const lateral = bdx * rightX + bdz * rightZ;
+        if (ahead > 0 && ahead < b.halfD + 52 && Math.abs(lateral) < b.halfW + 12 && pos.y < b.height + 10) {
+          inp.climb = true;
+          steerCmd = (lateral >= 0 ? 1 : -1) * 0.45;
+          break;
+        }
+      }
+      if (!inp.climb && pos.y > 112) {
+        inp.descend = true;
+      }
+
+      inp.steerAxis = steerCmd;
+      inp.throttle = speedKmh < 58;
+      inp.brake = speedKmh > 70;
+      this.autopilotStatusText = 'Круиз · Парение над городом';
+      return;
+    }
+
+    // Surface road meditative cruise
+    this.runRoadCruiseFallback(delta, walkObstacles, true);
   }
 
   private updateAutopilot(
@@ -4132,6 +4574,11 @@ export class CoruscantEngine {
     inp.descend = false;
     inp.boost = false;
 
+    if (this.autopilotMode === 'cruise') {
+      this.runCruiseAutopilot(delta, activeCfg, walkObstacles);
+      return;
+    }
+
     const fs = this.physics.flightState;
     const curQId = this.quests.getActiveQuestId();
     if (this.autopilotQuestId && curQId !== this.autopilotQuestId) {
@@ -4147,6 +4594,7 @@ export class CoruscantEngine {
         } else {
           this.physics.spaceSpeed = 0;
           this.physics.forwardSpeed = 0;
+          this.autopilotMode = 'off';
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
@@ -4160,6 +4608,7 @@ export class CoruscantEngine {
           inp.brake = true;
         } else {
           this.physics.forwardSpeed = 0;
+          this.autopilotMode = 'off';
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
@@ -4173,6 +4622,7 @@ export class CoruscantEngine {
           inp.brake = true;
         } else {
           this.physics.forwardSpeed = 0;
+          this.autopilotMode = 'off';
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
@@ -4190,11 +4640,7 @@ export class CoruscantEngine {
       this.world.getLandmarks(),
     );
     if (!guidance) {
-      if (fs === 'road') {
-        this.runRoadCruiseFallback();
-      } else {
-        this.autopilotStatusText = 'Автопилот · Стабилизация курса';
-      }
+      this.runCruiseAutopilot(delta, activeCfg, walkObstacles);
       return;
     }
 
