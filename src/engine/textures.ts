@@ -310,31 +310,32 @@ export function createWindshieldRainTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, w, h);
 
-  for (let i = 0; i < 220; i++) {
+  for (let i = 0; i < 240; i++) {
     const x = rand() * w;
     const y = rand() * h;
-    const len = 8 + rand() * 28;
-    const dx = (x - w * 0.5) * 0.06;
-    const g = ctx.createLinearGradient(x, y, x + dx, y + len);
-    g.addColorStop(0, 'rgba(186, 230, 253, 0)');
-    g.addColorStop(0.5, 'rgba(224, 242, 254, 0.35)');
-    g.addColorStop(1, 'rgba(255, 255, 255, 0.55)');
-    ctx.strokeStyle = g;
-    ctx.lineWidth = 1 + rand() * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + dx, y + len);
-    ctx.stroke();
-  }
+    const r = 1.6 + rand() * 3.2;
+    const tipH = r * (1.8 + rand() * 1.1);
 
-  for (let i = 0; i < 160; i++) {
-    const x = rand() * w;
-    const y = rand() * h;
-    const r = 1 + rand() * 2.2;
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.42)';
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.moveTo(x, y - tipH);
+    ctx.bezierCurveTo(x + r * 0.9, y - r * 0.3, x + r, y + r * 0.85, x, y + r);
+    ctx.bezierCurveTo(x - r, y + r * 0.85, x - r * 0.9, y - r * 0.3, x, y - tipH);
+    ctx.closePath();
+
+    const bodyGrad = ctx.createRadialGradient(x, y + r * 0.25, r * 0.1, x, y, r * 1.25);
+    bodyGrad.addColorStop(0, 'rgba(186, 230, 253, 0.08)');
+    bodyGrad.addColorStop(0.75, 'rgba(224, 242, 254, 0.26)');
+    bodyGrad.addColorStop(1, 'rgba(255, 255, 255, 0.52)');
+    ctx.fillStyle = bodyGrad;
     ctx.fill();
+
+    // Top-left glint
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.beginPath();
+    ctx.arc(x - r * 0.28, y - r * 0.15, Math.max(0.6, r * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   const tex = new THREE.CanvasTexture(canvas);

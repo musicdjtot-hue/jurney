@@ -135,11 +135,12 @@ export class CoruscantEngine {
   private physics = new VehiclePhysics();
   private quests = new QuestManager();
   private rpgCombat: RpgCombatSystem;
-  private rpgHp = 100;
-  private playerInventory: RpgItem[] = createStarterRpgData().playerInventory;
-  private companionInventory: RpgItem[] = createStarterRpgData().companionInventory;
-  private playerEquipped = createStarterRpgData().playerEquipped;
-  private companionEquipped = createStarterRpgData().companionEquipped;
+  private starterRpg = createStarterRpgData();
+  private rpgHp = this.starterRpg.hp;
+  private playerInventory: RpgItem[] = this.starterRpg.playerInventory;
+  private companionInventory: RpgItem[] = this.starterRpg.companionInventory;
+  private playerEquipped = this.starterRpg.playerEquipped;
+  private companionEquipped = this.starterRpg.companionEquipped;
   private weaponHolstered = false;
   private gameplaySettings: GameplaySettings = readGameplaySettings();
   private planetMonsterCooldown = this.gameplaySettings.bossSpawnIntervalMin * 60;
@@ -221,6 +222,7 @@ export class CoruscantEngine {
   private targetLookPitch = 0;
   private lookStickX = 0;
   private lookStickY = 0;
+  private stickMovedCamera = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -786,7 +788,7 @@ export class CoruscantEngine {
     this.performPlayerAttack();
   }
 
-  public equipRpgItem(uid: string, target: RpgOwnerTarget): void {
+  public equipRpgItem(uid: string, target: RpgOwnerTarget, slotOverride?: RpgSlot): void {
     const preferredBag = target === 'player' ? this.playerInventory : this.companionInventory;
     const secondaryBag = target === 'player' ? this.companionInventory : this.playerInventory;
     let sourceBag = preferredBag;
@@ -811,7 +813,9 @@ export class CoruscantEngine {
     const targetEquipped = target === 'player' ? this.playerEquipped : this.companionEquipped;
     let equipSlot: RpgSlot = item.slot;
     if (equipSlot === 'ring1' || equipSlot === 'ring2') {
-      if (!targetEquipped.ring1) {
+      if (slotOverride === 'ring1' || slotOverride === 'ring2') {
+        equipSlot = slotOverride;
+      } else if (!targetEquipped.ring1) {
         equipSlot = 'ring1';
       } else if (!targetEquipped.ring2) {
         equipSlot = 'ring2';
@@ -820,7 +824,7 @@ export class CoruscantEngine {
     const prev = targetEquipped[equipSlot];
     targetEquipped[equipSlot] = item;
     sourceBag.splice(idx, 1);
-    if (prev) {
+    if (prev && prev.uid !== item.uid) {
       preferredBag.push(prev);
     }
     if (target === 'player' && equipSlot === 'weapon' && this.weaponHolstered) {
@@ -1772,8 +1776,20 @@ export class CoruscantEngine {
       this.companionEquipped = { ...createEmptyEquipMap(), ...initRpg.companionEquipped };
       this.weaponHolstered = false;
     }
+    const eqUidSet = new Set<string>();
+    for (const eq of Object.values(this.playerEquipped)) {
+      if (eq) eqUidSet.add(eq.uid);
+    }
+    for (const eq of Object.values(this.companionEquipped)) {
+      if (eq) eqUidSet.add(eq.uid);
+    }
+    if (eqUidSet.size > 0) {
+      this.playerInventory = this.playerInventory.filter((it) => !eqUidSet.has(it.uid));
+      this.companionInventory = this.companionInventory.filter((it) => !eqUidSet.has(it.uid));
+    }
     this.lookStickX = 0;
     this.lookStickY = 0;
+    this.stickMovedCamera = false;
     this.syncRpgAppearance();
     this.cockpit.setVehicleModel('coupe');
     this.prevFlightState = this.physics.flightState;
@@ -3107,6 +3123,7 @@ export class CoruscantEngine {
     const stickActive = Math.hypot(this.lookStickX, this.lookStickY) > 0.04;
 
     if (isWalking) {
+      this.stickMovedCamera = false;
       if (stickActive) {
         if (insideInterior && this.interiorPose !== 'stand') {
           this.targetLookYaw = THREE.MathUtils.clamp(
@@ -3129,6 +3146,7 @@ export class CoruscantEngine {
         }
       }
     } else if (this.isInRvCabin) {
+      this.stickMovedCamera = false;
       if (stickActive) {
         this.rvLookYaw -= this.lookStickX * 2.1 * stickSens * delta;
         this.rvLookPitch = THREE.MathUtils.clamp(
@@ -3137,21 +3155,55 @@ export class CoruscantEngine {
           0.95,
         );
       }
-    } else if (stickActive) {
+    } else if (this.autopilotActive) {
+      this.stickMovedCamera = false;
+      if (stickActive) {
+        const isAirOrSpace = this.physics.flightState !== 'road';
+        const maxYaw = isAirOrSpace ? 1.85 : 1.35;
+        const minPitch = isAirOrSpace ? -0.45 : -0.35;
+        const maxPitch = isAirOrSpace ? 0.72 : 0.52;
+        this.targetLookYaw = THREE.MathUtils.clamp(
+          this.targetLookYaw - this.lookStickX * 0.95 * stickSens * delta,
+          -maxYaw,
+          maxYaw,
+        );
+        this.targetLookPitch = THREE.MathUtils.clamp(
+          this.targetLookPitch - this.lookStickY * 0.8 * stickSens * delta,
+          minPitch,
+          maxPitch,
+        );
+      }
+    } else if (stickActive && this.lookPointerId === null) {
+      this.stickMovedCamera = true;
       const isAirOrSpace = this.physics.flightState !== 'road';
-      const maxYaw = isAirOrSpace ? 1.85 : 1.35;
-      const minPitch = isAirOrSpace ? -0.45 : -0.35;
-      const maxPitch = isAirOrSpace ? 0.72 : 0.52;
-      this.targetLookYaw = THREE.MathUtils.clamp(
-        this.targetLookYaw - this.lookStickX * 1.45 * stickSens * delta,
-        -1.85,
-        maxYaw,
-      );
-      this.targetLookPitch = THREE.MathUtils.clamp(
-        this.targetLookPitch - this.lookStickY * 1.15 * stickSens * delta,
-        minPitch,
-        maxPitch,
-      );
+      const sensScale = Math.min(1.4, stickSens);
+      if (!isAirOrSpace) {
+        this.targetLookYaw = THREE.MathUtils.clamp(
+          -this.lookStickX * 0.24 * sensScale,
+          -0.34,
+          0.34,
+        );
+        this.targetLookPitch = THREE.MathUtils.clamp(
+          -this.lookStickY * 0.14 * sensScale,
+          -0.18,
+          0.22,
+        );
+      } else {
+        this.targetLookYaw = THREE.MathUtils.clamp(
+          -this.lookStickX * 0.28 * sensScale,
+          -0.4,
+          0.4,
+        );
+        this.targetLookPitch = THREE.MathUtils.clamp(
+          -this.lookStickY * 0.22 * sensScale,
+          -0.28,
+          0.32,
+        );
+      }
+    } else if (!stickActive && this.stickMovedCamera && this.lookPointerId === null) {
+      this.stickMovedCamera = false;
+      this.targetLookYaw = 0;
+      this.targetLookPitch = 0;
     }
 
     // Cancel autopilot ONLY on manual driving controls, walking outside, or entering interior
@@ -3405,9 +3457,13 @@ export class CoruscantEngine {
       const lookSpeed =
         throttleOrBoost && this.lookPointerId === null && !stickActive
           ? 8.2
-          : this.lookPointerId !== null || stickActive
+          : this.lookPointerId !== null
             ? 14
-            : 4.5;
+            : stickActive
+              ? !this.autopilotActive
+                ? 7.5
+                : 10
+              : 5.5;
       this.lookYaw = THREE.MathUtils.damp(this.lookYaw, this.targetLookYaw, lookSpeed, delta);
       this.lookPitch = THREE.MathUtils.damp(this.lookPitch, this.targetLookPitch, lookSpeed, delta);
 
@@ -4276,10 +4332,10 @@ export class CoruscantEngine {
           hp: Math.round(this.rpgHp),
           maxHp: playerStats.maxHp,
           walkStreakSec: Math.round(this.walkStreakSec),
-          playerInventory: this.playerInventory,
-          companionInventory: this.companionInventory,
-          playerEquipped: this.playerEquipped,
-          companionEquipped: this.companionEquipped,
+          playerInventory: [...this.playerInventory],
+          companionInventory: [...this.companionInventory],
+          playerEquipped: { ...this.playerEquipped },
+          companionEquipped: { ...this.companionEquipped },
           playerStats,
           companionStats: computeRpgStats(this.companionEquipped),
           weaponHolstered: this.weaponHolstered,

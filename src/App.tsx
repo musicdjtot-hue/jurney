@@ -712,9 +712,9 @@ export default function App() {
     setInventoryOpen((prev) => !prev);
   }, []);
 
-  const handleEquipRpgItem = useCallback((uid: string, target: RpgOwnerTarget) => {
+  const handleEquipRpgItem = useCallback((uid: string, target: RpgOwnerTarget, slotOverride?: RpgSlot) => {
     hapticTap(10);
-    engineRef.current?.equipRpgItem(uid, target);
+    engineRef.current?.equipRpgItem(uid, target, slotOverride);
   }, []);
 
   const handleUnequipRpgSlot = useCallback((target: RpgOwnerTarget, slot: RpgSlot) => {

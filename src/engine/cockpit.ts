@@ -91,75 +91,131 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
       uniform vec3 uTint;
       varying vec2 vUv;
 
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
+      vec2 hash22(vec2 p) {
+        vec3 a = fract(vec3(p.xyx) * vec3(123.34, 234.34, 345.65));
+        a += dot(a, a + 34.45);
+        return fract(vec2(a.x * a.y, a.y * a.z));
       }
 
-      vec2 rainLayer(vec2 uv, float scale, float t) {
-        vec2 aspect = vec2(2.4, 1.0);
-        vec2 st = uv * scale * aspect;
-        float colShift = hash21(vec2(floor(st.x), scale));
-        st.y += t * (0.45 + colShift * 0.35);
+      // Evaluates a single teardrop water bead with optical meniscus, bottom caustic & top glint
+      // Returns vec3(bodyAlpha, rimLight, specularGlint)
+      vec3 evalWaterDrop(vec2 q, float r, float taperAmount) {
+        float yNorm = clamp(q.y / max(0.001, r), -1.0, 1.0);
+        // Plump bottom belly, smooth tapered teardrop apex at top
+        q.x *= mix(0.92, 1.0 + taperAmount, smoothstep(-0.75, 1.0, yNorm));
+        q.y *= 0.85;
+
+        float d = length(q);
+        float body = smoothstep(r, r * 0.74, d);
+        if (body <= 0.001) return vec3(0.0);
+
+        // Glassy meniscus rim (clear center, defined curved water edge)
+        float meniscus = smoothstep(r * 0.48, r * 0.86, d) * body;
+        // Soft bright crescent at thicker bottom belly of drop
+        vec2 qBot = q - vec2(0.0, -r * 0.42);
+        float bottomCaustic = smoothstep(r * 0.56, r * 0.08, length(qBot * vec2(0.85, 1.5))) * body * 0.72;
+        // Crisp upper-left pinpoint reflection glint
+        vec2 qSpec = q - vec2(-r * 0.28, r * 0.24);
+        float spec = smoothstep(r * 0.27, r * 0.03, length(qSpec)) * body;
+
+        float alpha = body * 0.16 + meniscus * 0.34 + bottomCaustic * 0.22;
+        float rim = meniscus * 0.55 + bottomCaustic * 0.85;
+        return vec3(alpha, rim, spec);
+      }
+
+      // Rolling & stick-slip rainwater drops + tiny leftover wake droplets
+      vec3 rollingRainLayer(vec2 uv, float scale, float t) {
+        vec2 st = uv * vec2(scale * 1.75, scale);
+        float colId = floor(st.x);
+        vec2 colRand = hash22(vec2(colId, scale * 1.37));
+
+        // Stick-slip gravity flow: pauses slightly then glides downward
+        float colRate = 0.26 + colRand.x * 0.24;
+        float flow = t * colRate + colRand.y * 6.2831;
+        st.y += flow + sin(flow * 2.0) * 0.32;
 
         vec2 gv = fract(st) - 0.5;
         vec2 id = floor(st);
-        float n = hash21(id);
+        vec2 h = hash22(id + vec2(scale * 0.13, 0.0));
 
-        float phase = t * (1.8 + n * 1.4) + n * 6.2831;
-        float dropY = 0.38 - fract(phase * 0.25) * 0.78;
-        float wiggle = sin(uv.y * 28.0 + n * 14.0 + uSteer * 2.5) * 0.08;
-        float dropX = (n - 0.5) * 0.52 + wiggle;
+        float vis = step(0.42, h.x);
+        if (vis < 0.5) return vec3(0.0);
 
-        vec2 d = (gv - vec2(dropX, dropY)) * vec2(1.0, 1.45);
-        float bead = smoothstep(0.18, 0.03, length(d)) * 1.35;
+        // Subtle organic meander along glass
+        float sway = sin(uv.y * 13.0 + h.y * 12.0 + uSteer * 1.6) * 0.065;
+        float dropX = (h.x - 0.5) * 0.44 + sway;
+        float dropY = sin(t * (0.9 + h.y * 0.6) + h.x * 9.0) * 0.12 - 0.04;
 
-        float aboveMask = smoothstep(dropY - 0.02, dropY + 0.06, gv.y) * smoothstep(0.49, 0.22, gv.y);
-        float trailDist = abs(gv.x - dropX);
-        float trailWidth = mix(0.065, 0.016, clamp((gv.y - dropY) * 1.5, 0.0, 1.0));
-        float trail = smoothstep(trailWidth, 0.0, trailDist) * aboveMask * 0.78;
+        float r = mix(0.085, 0.145, h.y);
+        vec3 res = evalWaterDrop(gv - vec2(dropX, dropY), r, 0.62);
 
-        float spec = smoothstep(0.12, 0.01, length(d - vec2(-0.025, -0.045))) * 1.25;
+        // Faint wet condensation micro-beads left in wake (no solid white line!)
+        vec2 wake1Pos = vec2(dropX - sway * 0.18, dropY + r * 1.95);
+        vec3 w1 = evalWaterDrop(gv - wake1Pos, r * 0.32, 0.22) * 0.72;
+        vec2 wake2Pos = vec2(dropX - sway * 0.32, dropY + r * 3.05);
+        vec3 w2 = evalWaterDrop(gv - wake2Pos, r * 0.21, 0.15) * 0.52;
 
-        float vis = step(0.30, n);
-        return vec2((bead + trail) * vis, spec * vis);
+        // Ultra-subtle translucent wet sheen immediately behind drop (fades cleanly)
+        float above = smoothstep(dropY + r * 0.4, dropY + r * 1.1, gv.y) * smoothstep(dropY + 0.34, dropY + r * 1.1, gv.y);
+        float sheen = smoothstep(r * 0.46, 0.0, abs(gv.x - dropX)) * above * 0.075;
+
+        res = max(res, max(w1, w2));
+        res.x = clamp(res.x + sheen, 0.0, 0.78);
+        return res;
+      }
+
+      // Clinging static water beads covering glass between rolling drops
+      vec3 staticWaterLayer(vec2 uv, float scale, float t, float minSize, float maxSize, float density) {
+        vec2 st = uv * vec2(scale * 1.75, scale);
+        vec2 gv = fract(st) - 0.5;
+        vec2 id = floor(st);
+        vec2 h = hash22(id + vec2(scale * 0.71, 3.17));
+
+        // Gentle droplet lifecycle (forms slowly, lingers, merges/clears)
+        float life = 0.5 + 0.5 * sin(t * (0.22 + h.x * 0.25) + h.y * 12.56);
+        float vis = step(1.0 - density, h.x) * smoothstep(0.08, 0.35, life);
+        if (vis < 0.01) return vec3(0.0);
+
+        vec2 off = (h - 0.5) * 0.52;
+        float r = mix(minSize, maxSize, fract(h.x * 17.3 + h.y * 7.1));
+        return evalWaterDrop(gv - off, r, 0.38) * vis;
       }
 
       float snowLayer(vec2 uv, float scale, float t) {
-        vec2 st = uv * vec2(scale * 1.9, scale);
+        vec2 st = uv * vec2(scale * 1.75, scale);
         st.y += t * 0.14;
         st.x += sin(t * 0.7 + uv.y * 6.0) * 0.22;
         vec2 gv = fract(st) - 0.5;
-        float n = hash21(floor(st));
-        vec2 off = vec2(n - 0.5, fract(n * 17.3) - 0.5) * 0.48;
-        float flake = smoothstep(0.24, 0.03, length(gv - off));
-        return flake * step(0.46, n);
+        vec2 h = hash22(floor(st));
+        vec2 off = (h - 0.5) * 0.48;
+        float flake = smoothstep(0.22, 0.03, length(gv - off));
+        return flake * step(0.46, h.x);
       }
 
       void main() {
         if (uRain <= 0.005 && uSnow <= 0.005) discard;
 
         vec2 uv = vUv;
-        uv.x += (1.0 - uv.y) * uSteer * 0.045;
+        uv.x += (1.0 - uv.y) * uSteer * 0.035;
 
-        float t = uTime * (0.95 + clamp(uSpeed / 180.0, 0.0, 0.85));
-        float rainMask = 0.0;
-        float highlight = 0.0;
+        float t = uTime * (0.85 + clamp(uSpeed / 170.0, 0.0, 1.15));
+        float rainAlpha = 0.0;
+        float rimLight = 0.0;
+        float specGlint = 0.0;
+
         if (uRain > 0.005) {
-          vec2 l1 = rainLayer(uv, 11.0, t);
-          vec2 l2 = rainLayer(uv + vec2(0.37, 0.19), 18.0, t * 1.25);
-
-          float micro = 0.0;
+          vec3 r1 = rollingRainLayer(uv, 13.5, t);
+          vec3 r2 = rollingRainLayer(uv + vec2(0.37, 0.19), 21.0, t * 1.18);
+          vec3 s1 = staticWaterLayer(uv + vec2(0.11, 0.53), 26.0, uTime, 0.065, 0.115, 0.44);
+          vec3 s2 = vec3(0.0);
           if (uDetail > 0.5) {
-            vec2 mst = uv * vec2(52.0, 28.0);
-            vec2 mgv = fract(mst) - 0.5;
-            float mn = hash21(floor(mst));
-            micro = smoothstep(0.20, 0.04, length(mgv)) * step(0.58, mn) * 0.45;
+            s2 = staticWaterLayer(uv + vec2(0.63, 0.29), 44.0, uTime * 0.85, 0.055, 0.095, 0.48);
           }
 
-          rainMask = clamp((l1.x * 0.9 + l2.x * 0.7 + micro) * uRain, 0.0, 0.88);
-          highlight = clamp((l1.y + l2.y * 0.8) * uRain, 0.0, 1.0);
+          vec3 combined = max(max(r1, r2 * 0.92), max(s1 * 0.88, s2 * 0.78));
+          rainAlpha = clamp(combined.x * uRain, 0.0, 0.72);
+          rimLight = clamp(combined.y * uRain, 0.0, 1.0);
+          specGlint = clamp(combined.z * uRain, 0.0, 1.0);
         }
 
         float snowMask = 0.0;
@@ -170,8 +226,12 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
           snowMask = clamp((sn1 * 0.8 + sn2 * 0.6 + edgeFrost) * uSnow, 0.0, 0.82);
         }
 
-        float totalAlpha = clamp(rainMask + snowMask, 0.0, 0.90);
-        vec3 rainCol = mix(uTint * 0.82 + vec3(0.08), vec3(1.0), highlight * 0.85);
+        float totalAlpha = clamp(rainAlpha + snowMask, 0.0, 0.85);
+        vec3 waterBase = uTint * 0.52 + vec3(0.08, 0.11, 0.15);
+        vec3 rimCol = mix(uTint * 0.85 + vec3(0.15), vec3(0.88, 0.96, 1.0), 0.58);
+        vec3 rainCol = mix(waterBase, rimCol, clamp(rimLight, 0.0, 1.0));
+        rainCol = mix(rainCol, vec3(0.98, 0.99, 1.0), clamp(specGlint * 0.92, 0.0, 1.0));
+
         vec3 snowCol = vec3(0.94, 0.98, 1.0);
         vec3 col = mix(rainCol, snowCol, snowMask / max(0.001, totalAlpha));
         gl_FragColor = vec4(col, totalAlpha);
