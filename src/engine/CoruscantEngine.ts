@@ -3008,6 +3008,7 @@ export class CoruscantEngine {
       ? this.interior.getObstacles(this.interiorMode)
       : this.world.getNearbyBuildings();
 
+    this.rpgCombat.setCameraFraming(this.camera.aspect, this.camera.fov);
     this.rpgCombat.update(
       delta,
       elapsed,

@@ -95,6 +95,8 @@ export class RpgCombatSystem {
   private attackSwingTimer = 0;
   private activeWeaponKind: RpgWeaponKind = 'blaster';
   private weaponHolstered = false;
+  private cameraAspect = 1.6;
+  private cameraFovDeg = 64;
 
   private gopniks: HumanNpcActor[] = [];
   private rallyCrowd: HumanNpcActor[] = [];
@@ -173,6 +175,10 @@ export class RpgCombatSystem {
 
     const handleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.78 });
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.28, metalness: 0.84 });
+    const handSkinMat = new THREE.MeshStandardMaterial({ color: 0xe6b496, roughness: 0.66, metalness: 0.04 });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.58, metalness: 0.22 });
+    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x182234, roughness: 0.78, metalness: 0.1 });
+    const cuffMat = new THREE.MeshStandardMaterial({ color: 0x3b495e, roughness: 0.32, metalness: 0.76 });
     this.blasterTipMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
     this.saberBladeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
     this.saberGlowMat = new THREE.MeshBasicMaterial({
@@ -182,9 +188,10 @@ export class RpgCombatSystem {
       toneMapped: false,
     });
 
-    // Blaster sub-rig
-    const gripGeo = new THREE.BoxGeometry(0.042, 0.11, 0.055);
+    // Blaster sub-rig + holding right hand & forearm
+    const gripGeo = new THREE.BoxGeometry(0.04, 0.11, 0.052);
     const barrelGeo = new THREE.BoxGeometry(0.048, 0.052, 0.24);
+    const guardGeo = new THREE.BoxGeometry(0.018, 0.024, 0.058);
     const tipGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.045, 8);
     tipGeo.rotateX(Math.PI / 2);
 
@@ -193,13 +200,73 @@ export class RpgCombatSystem {
     grip.rotation.x = 0.24;
     const barrel = new THREE.Mesh(barrelGeo, bodyMat);
     barrel.position.set(0, 0.02, -0.04);
+    const triggerGuard = new THREE.Mesh(guardGeo, handleMat);
+    triggerGuard.position.set(0, -0.015, -0.002);
     const tip = new THREE.Mesh(tipGeo, this.blasterTipMat);
     tip.position.set(0, 0.02, -0.175);
     this.blasterTipMesh = tip;
-    this.blasterRig.add(grip, barrel, tip);
+
+    // Right hand & forearm gripping the blaster
+    const blasterArmGroup = new THREE.Group();
+    const forearmGeo = new THREE.CylinderGeometry(0.036, 0.048, 0.36, 12);
+    forearmGeo.rotateX(Math.PI / 2);
+    const forearmMesh = new THREE.Mesh(forearmGeo, sleeveMat);
+    forearmMesh.position.set(0.088, -0.155, 0.265);
+    forearmMesh.rotation.set(0.42, -0.34, 0.08);
+    blasterArmGroup.add(forearmMesh);
+
+    const cuffGeo = new THREE.CylinderGeometry(0.038, 0.04, 0.068, 12);
+    cuffGeo.rotateX(Math.PI / 2);
+    const cuffMesh = new THREE.Mesh(cuffGeo, cuffMat);
+    cuffMesh.position.set(0.03, -0.078, 0.115);
+    cuffMesh.rotation.set(0.36, -0.25, 0.06);
+    blasterArmGroup.add(cuffMesh);
+
+    const cuffTrimGeo = new THREE.BoxGeometry(0.014, 0.012, 0.054);
+    const cuffTrimMesh = new THREE.Mesh(cuffTrimGeo, this.blasterTipMat);
+    cuffTrimMesh.position.set(-0.004, -0.058, 0.11);
+    cuffTrimMesh.rotation.set(0.36, -0.25, 0.06);
+    blasterArmGroup.add(cuffTrimMesh);
+
+    const palmGeo = new THREE.BoxGeometry(0.062, 0.078, 0.068);
+    const palmMesh = new THREE.Mesh(palmGeo, gloveMat);
+    palmMesh.position.set(0.014, -0.042, 0.056);
+    palmMesh.rotation.set(0.24, -0.1, 0.05);
+    blasterArmGroup.add(palmMesh);
+
+    const knucklePlateGeo = new THREE.BoxGeometry(0.02, 0.064, 0.044);
+    const knucklePlate = new THREE.Mesh(knucklePlateGeo, cuffMat);
+    knucklePlate.position.set(0.04, -0.036, 0.046);
+    knucklePlate.rotation.set(0.24, -0.08, 0.05);
+    blasterArmGroup.add(knucklePlate);
+
+    const fingerGeo = new THREE.CapsuleGeometry(0.0095, 0.032, 4, 8);
+    fingerGeo.rotateZ(Math.PI / 2);
+    for (let fi = 0; fi < 3; fi++) {
+      const f = new THREE.Mesh(fingerGeo, handSkinMat);
+      f.position.set(0.004, -0.031 - fi * 0.019, 0.015 + fi * 0.006);
+      f.rotation.set(0.18, -0.15, 0.08);
+      blasterArmGroup.add(f);
+    }
+
+    const triggerFingerGeo = new THREE.CapsuleGeometry(0.0085, 0.038, 4, 8);
+    triggerFingerGeo.rotateX(Math.PI / 2);
+    const triggerFinger = new THREE.Mesh(triggerFingerGeo, handSkinMat);
+    triggerFinger.position.set(0.028, -0.011, 0.012);
+    triggerFinger.rotation.set(-0.08, 0.22, 0);
+    blasterArmGroup.add(triggerFinger);
+
+    const thumbGeo = new THREE.CapsuleGeometry(0.0105, 0.036, 4, 8);
+    thumbGeo.rotateX(Math.PI / 2);
+    const thumb = new THREE.Mesh(thumbGeo, handSkinMat);
+    thumb.position.set(-0.025, -0.018, 0.048);
+    thumb.rotation.set(-0.24, -0.28, 0.15);
+    blasterArmGroup.add(thumb);
+
+    this.blasterRig.add(grip, barrel, triggerGuard, tip, blasterArmGroup);
     this.heldWeaponGroup.add(this.blasterRig);
 
-    // Lightsaber sub-rig
+    // Lightsaber sub-rig + holding hand
     const hiltGeo = new THREE.CylinderGeometry(0.021, 0.024, 0.22, 10);
     const emitterGeo = new THREE.CylinderGeometry(0.027, 0.022, 0.04, 10);
     const bladeGeo = new THREE.CylinderGeometry(0.012, 0.013, 0.72, 8);
@@ -213,7 +280,13 @@ export class RpgCombatSystem {
     const glow = new THREE.Mesh(glowGeo, this.saberGlowMat);
     glow.position.set(0, 0.5, 0);
 
-    this.saberRig.add(hilt, emitter, blade, glow);
+    const saberPalm = new THREE.Mesh(palmGeo, gloveMat);
+    saberPalm.position.set(0.01, -0.015, 0.01);
+    const saberForearm = new THREE.Mesh(forearmGeo, sleeveMat);
+    saberForearm.position.set(0.075, -0.175, 0.16);
+    saberForearm.rotation.set(0.75, -0.35, 0);
+
+    this.saberRig.add(hilt, emitter, blade, glow, saberPalm, saberForearm);
     this.saberRig.rotation.set(-0.38, 0.14, 0.26);
     this.saberRig.visible = false;
     this.heldWeaponGroup.add(this.saberRig);
@@ -221,12 +294,25 @@ export class RpgCombatSystem {
     this.disposables.push(
       handleMat,
       bodyMat,
+      handSkinMat,
+      gloveMat,
+      sleeveMat,
+      cuffMat,
       this.blasterTipMat,
       this.saberBladeMat,
       this.saberGlowMat,
       gripGeo,
       barrelGeo,
+      guardGeo,
       tipGeo,
+      forearmGeo,
+      cuffGeo,
+      cuffTrimGeo,
+      palmGeo,
+      knucklePlateGeo,
+      fingerGeo,
+      triggerFingerGeo,
+      thumbGeo,
       hiltGeo,
       emitterGeo,
       bladeGeo,
@@ -705,8 +791,14 @@ export class RpgCombatSystem {
     this.weaponHolstered = holstered;
   }
 
+  public setCameraFraming(aspect: number, fovDeg: number): void {
+    this.cameraAspect = Math.max(0.36, aspect || 1.6);
+    this.cameraFovDeg = THREE.MathUtils.clamp(fovDeg || 64, 40, 100);
+  }
+
   public getBlasterMuzzleWorldPos(out: THREE.Vector3): boolean {
     if (!this.heldWeaponGroup.visible || !this.blasterRig.visible) return false;
+    this.heldWeaponGroup.parent?.updateMatrixWorld(true);
     this.heldWeaponGroup.updateMatrixWorld(true);
     this.blasterTipMesh.getWorldPosition(out);
     return true;
@@ -1360,14 +1452,29 @@ export class RpgCombatSystem {
         this.attackSwingTimer = Math.max(0, this.attackSwingTimer - delta);
       }
       const p = this.attackSwingTimer / 0.28;
-      const swayX = Math.sin(elapsed * 5.5) * (walkSpeed > 0.3 ? 0.016 : 0.004);
-      const swayY = Math.cos(elapsed * 11) * (walkSpeed > 0.3 ? 0.012 : 0.003);
+      const isNarrow = this.cameraAspect < 0.9;
+      const swayScale = isNarrow ? 0.65 : 1.0;
+      const swayX = Math.sin(elapsed * 5.5) * (walkSpeed > 0.3 ? 0.016 : 0.004) * swayScale;
+      const swayY = Math.cos(elapsed * 11) * (walkSpeed > 0.3 ? 0.012 : 0.003) * swayScale;
+
+      const baseZ = isNarrow ? -0.49 : -0.44;
+      const halfH = Math.abs(baseZ) * Math.tan(THREE.MathUtils.degToRad(this.cameraFovDeg * 0.5));
+      const halfW = halfH * this.cameraAspect;
+      const weaponScale = isNarrow ? THREE.MathUtils.clamp(0.76 + (this.cameraAspect - 0.38) * 0.35, 0.78, 0.94) : 1.0;
+      this.heldWeaponGroup.scale.setScalar(weaponScale);
+
       if (this.activeWeaponKind === 'lightsaber') {
-        this.heldWeaponGroup.position.set(0.28 + swayX - p * 0.24, -0.25 + swayY, -0.44 - p * 0.14);
+        const baseX = Math.min(0.27, halfW * 0.58);
+        const baseY = -Math.min(0.24, halfH * (isNarrow ? 0.48 : 0.66));
+        const swingX = p * Math.min(0.24, halfW * 0.52);
+        this.heldWeaponGroup.position.set(baseX + swayX - swingX, baseY + swayY, baseZ - p * 0.14);
         this.heldWeaponGroup.rotation.set(-p * 1.15, p * 0.65, p * 0.45);
       } else {
-        this.heldWeaponGroup.position.set(0.27 + swayX, -0.24 + swayY, -0.44 + p * 0.09);
-        this.heldWeaponGroup.rotation.set(p * 0.22, 0, 0);
+        const baseX = Math.min(0.26, halfW * (isNarrow ? 0.54 : 0.56));
+        const baseY = -Math.min(0.23, halfH * (isNarrow ? 0.44 : 0.64));
+        const aimInwardYaw = isNarrow ? 0.15 : 0.06;
+        this.heldWeaponGroup.position.set(baseX + swayX, baseY + swayY, baseZ + p * 0.09);
+        this.heldWeaponGroup.rotation.set(p * 0.22, aimInwardYaw, 0);
       }
     }
 

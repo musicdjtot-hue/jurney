@@ -404,7 +404,7 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
     >
       <div className="relative w-[min(860px,97vw)] max-h-[91dvh] overflow-y-auto rounded-3xl bg-[#110d09]/98 border border-amber-700/45 shadow-[0_24px_80px_rgba(0,0,0,0.85)] p-3.5 sm:p-5 flex flex-col gap-3.5 text-amber-50">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-amber-800/35">
+        <div className="shrink-0 flex items-center justify-between gap-3 pb-2.5 border-b border-amber-800/35">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-2xl bg-amber-600/20 border border-amber-500/45 flex items-center justify-center text-amber-300 shrink-0">
               <Shield className="w-5 h-5" />
@@ -429,7 +429,7 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
         </div>
 
         {/* Target Switcher */}
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#1a130c] border border-amber-800/40">
+        <div className="shrink-0 grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#1a130c] border border-amber-800/40">
           <button
             type="button"
             onClick={() => {
@@ -468,7 +468,7 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
 
         {/* Aged Parchment Paper-Doll Board */}
         <div
-          className={`relative rounded-2xl border-2 p-3 sm:p-4 overflow-hidden select-none ${
+          className={`shrink-0 relative rounded-2xl border-2 p-3 sm:p-4 overflow-hidden select-none ${
             hasMythic
               ? 'border-orange-400/80 shadow-[0_0_26px_rgba(249,115,22,0.35)]'
               : 'border-[#7c5c36]'
@@ -569,7 +569,7 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
         </div>
 
         {/* Compact Stats Bar */}
-        <div className="rounded-2xl bg-[#19120b] border border-amber-800/45 p-3 flex flex-col gap-2">
+        <div className="shrink-0 rounded-2xl bg-[#19120b] border border-amber-800/45 p-3 flex flex-col gap-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-amber-100/85 flex items-center gap-1.5 font-medium">
               <Heart className="w-4 h-4 text-rose-400 fill-rose-500" />
@@ -604,7 +604,7 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
         {/* Selected Slot Item Card — ONLY shown below paper-doll when the user taps a slot */}
         {effectiveSelectedSlot ? (
           <div
-            className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${
+            className={`shrink-0 rounded-2xl border p-3.5 flex flex-col gap-2.5 ${
               inspectedItem
                 ? `${RPG_RARITY_META[inspectedItem.rarity].bgCls} ${
                     RPG_RARITY_META[inspectedItem.rarity].borderCls
@@ -715,13 +715,13 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
             </button>
           </div>
         ) : (
-          <div className="rounded-xl bg-[#19120b]/80 border border-amber-900/40 px-3 py-2 text-center text-[11px] text-amber-200/65">
+          <div className="shrink-0 rounded-xl bg-[#19120b]/80 border border-amber-900/40 px-3 py-2 text-center text-[11px] text-amber-200/65">
             Нажмите пальцем на любой слот на персонаже выше, чтобы открыть карту надетого предмета
           </div>
         )}
 
         {/* Bag Section with Category Filters */}
-        <div className="flex flex-col gap-2.5 pt-3 border-t border-amber-800/35">
+        <div className="shrink-0 flex flex-col gap-2.5 pt-3 border-t border-amber-800/35">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-semibold text-amber-100 flex items-center gap-1.5">
               <Package className="w-4 h-4 text-amber-300" />
