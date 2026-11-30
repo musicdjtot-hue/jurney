@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleDot,
   Cloud,
   CloudLightning,
   CloudRain,
@@ -39,6 +40,7 @@ import {
   Navigation,
   Orbit,
   Package,
+  Paintbrush,
   Palette,
   PlaneLanding,
   PlaneTakeoff,
@@ -62,6 +64,7 @@ import {
   VolumeX,
   WifiOff,
   Wind,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -83,6 +86,9 @@ import type {
   SimulationSnapshot,
   SteeringMode,
   TimePreset,
+  VehicleCustomization,
+  VehiclePaintFinish,
+  VehicleWheelStyle,
   WeatherMode,
   WeatherSetting,
 } from '../types/simulation';
@@ -157,6 +163,9 @@ interface TouchControlsProps {
   onToggleRvSunroof: () => void;
   onUseRvFridge: () => void;
   onServeRvCoffee: () => void;
+  onSetRvCustomizing: (active: boolean, panelOpen?: boolean) => void;
+  onUpdateVehicleCustom: (partial: Partial<VehicleCustomization>) => void;
+  onResetVehicleCustom: () => void;
   onCallCompanionToCab: () => void;
   onSendCompanionToRv: () => void;
   onSaveGame: () => void;
@@ -230,6 +239,61 @@ const WEATHER_LABELS: Record<WeatherMode, string> = {
   storm: 'Гроза',
   snow: 'Снег',
 };
+
+const BODY_COLOR_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#161f2e', label: 'Полуночный графит' },
+  { hex: '#0b0f17', label: 'Обсидиан' },
+  { hex: '#e2e8f0', label: 'Арктический белый' },
+  { hex: '#64748b', label: 'Титан' },
+  { hex: '#991b1b', label: 'Алый рубин' },
+  { hex: '#b45309', label: 'Янтарная бронза' },
+  { hex: '#1d4ed8', label: 'Королевский синий' },
+  { hex: '#047857', label: 'Изумруд' },
+  { hex: '#6d28d9', label: 'Ультрафиолет' },
+  { hex: '#be185d', label: 'Кармин' },
+];
+
+const PAINT_FINISH_OPTIONS: { id: VehiclePaintFinish; label: string }[] = [
+  { id: 'metallic', label: 'Металлик' },
+  { id: 'gloss', label: 'Глянец' },
+  { id: 'matte', label: 'Матовый' },
+  { id: 'pearl', label: 'Перламутр' },
+];
+
+const WHEEL_STYLE_OPTIONS: { id: VehicleWheelStyle; label: string }[] = [
+  { id: 'turbine', label: 'Турбина' },
+  { id: 'sport', label: 'Спорт Y' },
+  { id: 'aero', label: 'Аэро-диск' },
+  { id: 'offroad', label: 'Внедорожье' },
+];
+
+const WHEEL_COLOR_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#475569', label: 'Графит' },
+  { hex: '#0f172a', label: 'Чёрный хром' },
+  { hex: '#e2e8f0', label: 'Серебро' },
+  { hex: '#f59e0b', label: 'Золото' },
+  { hex: '#ef4444', label: 'Спорт красный' },
+  { hex: '#38bdf8', label: 'Ледяной хром' },
+];
+
+const GLOW_COLOR_PRESETS: { hex: string | null; label: string }[] = [
+  { hex: null, label: 'Авто' },
+  { hex: '#f59e0b', label: 'Янтарь' },
+  { hex: '#38bdf8', label: 'Неон-голубой' },
+  { hex: '#34d399', label: 'Изумруд' },
+  { hex: '#fb7185', label: 'Розовый неон' },
+  { hex: '#a78bfa', label: 'Фиолетовый' },
+  { hex: '#ef4444', label: 'Алый' },
+  { hex: '#fde047', label: 'Золотой' },
+];
+
+const HEADLIGHT_COLOR_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#e0f2fe', label: 'Ксенон' },
+  { hex: '#fde047', label: 'Янтарный луч' },
+  { hex: '#38bdf8', label: 'Голубой лёд' },
+  { hex: '#f43f5e', label: 'Неон-розовый' },
+  { hex: '#a78bfa', label: 'Ультрафиолет' },
+];
 
 function WeatherIcon({ mode }: { mode: WeatherMode }) {
   if (mode === 'clear') return <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
@@ -307,6 +371,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onToggleRvSunroof,
   onUseRvFridge,
   onServeRvCoffee,
+  onSetRvCustomizing,
+  onUpdateVehicleCustom,
+  onResetVehicleCustom,
   onCallCompanionToCab,
   onSendCompanionToRv,
   onSaveGame,
@@ -352,7 +419,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const inRvCabin = snapshot.isInRvCabin && !insideInterior && !isWalking;
   const isSeatedOrLying =
     (insideInterior && snapshot.interiorPose !== 'stand') ||
-    (inRvCabin && snapshot.rvPose === 'lie');
+    (inRvCabin && snapshot.rvPose === 'lie' && !snapshot.rvCustomizing);
   const isAir = snapshot.isFlying && !isWalking;
   const inOrbitMode = snapshot.inOrbitMode && !isWalking;
   const inDeepSpace = snapshot.inSpace && !isWalking;
@@ -365,6 +432,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cabinOpen, setCabinOpen] = useState(false);
   const [rvMenuOpen, setRvMenuOpen] = useState(false);
+  const [rvTab, setRvTab] = useState<'home' | 'custom'>('home');
   const [htmlCopied, setHtmlCopied] = useState(false);
   const [ymlCopied, setYmlCopied] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -456,8 +524,22 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     if (exportBusy) return;
     setExportBusy('apk');
     try {
-      const fullHtml = await fetchFullStandaloneHtml();
-      const zipBlob = generateAndroid17ApkProjectZip(fullHtml);
+      let zipBlob: Blob | null = null;
+      try {
+        const prebuiltRes = await fetch('/downloads/coruscant_horizon_android17_apk.zip');
+        if (prebuiltRes.ok) {
+          const contentType = prebuiltRes.headers.get('content-type') || '';
+          if (!contentType.includes('text/html')) {
+            zipBlob = await prebuiltRes.blob();
+          }
+        }
+      } catch {
+        // Fall back to generating ZIP in browser
+      }
+      if (!zipBlob) {
+        const fullHtml = await fetchFullStandaloneHtml();
+        zipBlob = generateAndroid17ApkProjectZip(fullHtml);
+      }
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;
@@ -468,7 +550,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       URL.revokeObjectURL(url);
       setShowGithubGuide(true);
       setApkFeedback(
-        'Архив coruscant_horizon_android17_apk.zip скачан! Внутри ПОЛНАЯ версия игры и проект для сборки APK.',
+        'Архив coruscant_horizon_android17_apk.zip скачан! Внутри ПОЛНАЯ версия игры и проект для сборки APK на GitHub.',
       );
       setTimeout(() => setApkFeedback(null), 6000);
     } catch {
@@ -577,8 +659,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       setCompanionOpen(false);
       setCabinOpen(false);
       setRvMenuOpen(false);
+      setRvTab('home');
+      onSetRvCustomizing(false);
     }
-  }, [settingsOpen, journalOpen, cafeOpen, inventoryOpen]);
+  }, [settingsOpen, journalOpen, cafeOpen, inventoryOpen, onSetRvCustomizing]);
 
   React.useEffect(() => {
     if (insideInterior || isWalking || inRvCabin) {
@@ -586,8 +670,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     }
     if (!inRvCabin) {
       setRvMenuOpen(false);
+      setRvTab('home');
+      onSetRvCustomizing(false);
     }
-  }, [insideInterior, isWalking, inRvCabin]);
+  }, [insideInterior, isWalking, inRvCabin, onSetRvCustomizing]);
 
   const updateStickFromPoint = (clientX: number, clientY: number) => {
     const el = steerPadRef.current;
@@ -846,24 +932,64 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         <>
           <button
             type="button"
-            onClick={() => setRvMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setRvMenuOpen((prev) => {
+                const next = !prev;
+                if (rvTab === 'custom') {
+                  onSetRvCustomizing(true, next);
+                }
+                return next;
+              });
+            }}
             onPointerDown={(e) => e.stopPropagation()}
             className={`${btnCls} ${
               rvMenuOpen
                 ? 'bg-amber-500/40 border-amber-300 text-white shadow-[0_0_16px_rgba(245,158,11,0.35)]'
-                : nearLabel
+                : nearLabel || rvTab === 'custom'
                   ? 'bg-amber-500/30 border-amber-300 text-amber-50'
                   : 'bg-[#090d14]/88 border-white/25 text-amber-100'
             }`}
           >
-            <Home className={`${iconCls} text-amber-300`} />
-            <span>{nearLabel ? `Мини-дом · ${nearLabel}` : 'Мини-дом'}</span>
+            {rvTab === 'custom' ? (
+              <Wrench className={`${iconCls} text-amber-200`} />
+            ) : (
+              <Home className={`${iconCls} text-amber-300`} />
+            )}
+            <span>
+              {rvTab === 'custom'
+                ? rvMenuOpen
+                  ? compact
+                    ? 'Свернуть окно'
+                    : 'Мини-дом · Свернуть'
+                  : compact
+                    ? 'Тюнинг авто'
+                    : 'Мини-дом · Тюнинг'
+                : nearLabel
+                  ? `Мини-дом · ${nearLabel}`
+                  : 'Мини-дом'}
+            </span>
             {rvMenuOpen ? (
               <ChevronDown className="w-3.5 h-3.5 text-amber-200" />
             ) : (
               <ChevronUp className="w-3.5 h-3.5 text-amber-200" />
             )}
           </button>
+
+          {rvTab === 'custom' && !rvMenuOpen && (
+            <button
+              type="button"
+              onClick={() => {
+                setRvTab('home');
+                setRvMenuOpen(false);
+                onSetRvCustomizing(false, false);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`${btnCls} bg-[#090d14]/88 border-white/25 text-slate-100`}
+            >
+              <Home className={`${iconCls} text-amber-300`} />
+              <span>В мини-дом</span>
+            </button>
+          )}
         </>
       );
     }
@@ -2959,16 +3085,16 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span className="text-xs font-semibold text-white truncate">
-                      Android 17 · Poco F6 (APK v1.4.0)
+                      Android 17 · Poco F6 (APK v1.5.0)
                     </span>
                   </div>
                   <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-400/10 text-emerald-300 border border-emerald-400/25 shrink-0">
-                    v1.4.0 · Full 3D
+                    v1.5.0 · Full 3D
                   </span>
                 </div>
 
                 <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Установите полную игру как приложение на Poco F6 (WebAPK) или скачайте APK-проект с полной 3D-графикой внутри для сборки <code className="text-emerald-300 bg-black/40 px-1 py-0.5 rounded">.apk</code> через GitHub.
+                  Установите полную игру как приложение на Poco F6 (WebAPK) или скачайте APK-архив с полной 3D-графикой внутри для сборки <code className="text-emerald-300 bg-black/40 px-1 py-0.5 rounded">.apk</code> через GitHub.
                 </p>
 
                 {apkFeedback && (
@@ -3009,7 +3135,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   >
                     <Package className="w-4 h-4 text-violet-300 shrink-0" />
                     <span>
-                      {exportBusy === 'apk' ? 'Упаковка полной игры…' : 'Скачать APK-проект (.zip)'}
+                      {exportBusy === 'apk'
+                        ? 'Упаковка полной игры…'
+                        : 'Скачать APK-архив для GitHub (.zip)'}
                     </span>
                   </button>
                 </div>
@@ -3214,55 +3342,98 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </div>
           )}
 
-          {/* Collapsible Single Mini-Home Control Panel */}
+          {/* Collapsible Mini-Home & Vehicle Customization Control Panel */}
           {inRvCabin && rvMenuOpen && !settingsOpen && !journalOpen && !cafeOpen && (
             <div
-              className="pointer-events-auto self-center w-[min(560px,94vw)] max-h-[48dvh] overflow-y-auto touch-pan-y rounded-2xl bg-[#090d14]/94 border border-amber-300/35 shadow-2xl p-3 flex flex-col gap-2"
+              className={`pointer-events-auto self-center w-[min(600px,94vw)] ${
+                rvTab === 'custom' ? 'max-h-[34dvh] sm:max-h-[38dvh]' : 'max-h-[48dvh]'
+              } overflow-y-auto touch-pan-y rounded-2xl bg-[#090d14]/94 border border-amber-300/35 shadow-2xl p-3 flex flex-col gap-2.5`}
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Home className="w-4 h-4 text-amber-300 shrink-0" />
-                  <span className="text-xs font-semibold text-white truncate">
-                    Управление мини-домом
-                  </span>
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-white/5 border border-white/10 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRvTab('home');
+                      onSetRvCustomizing(false, true);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      rvTab === 'home'
+                        ? 'bg-amber-500/30 text-amber-50 border border-amber-300/50'
+                        : 'text-slate-300 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Home className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>Мини-дом</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRvTab('custom');
+                      onSetRvCustomizing(true, true);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      rvTab === 'custom'
+                        ? 'bg-sky-500/30 text-sky-50 border border-sky-300/55'
+                        : 'text-slate-300 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span>Тюнинг авто</span>
+                  </button>
                 </div>
+
                 <button
                   type="button"
-                  onClick={() => setRvMenuOpen(false)}
-                  className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
-                  aria-label="Свернуть панель мини-дома"
+                  onClick={() => {
+                    if (rvTab === 'custom') {
+                      setRvTab('home');
+                      setRvMenuOpen(false);
+                      onSetRvCustomizing(false, false);
+                    } else {
+                      setRvMenuOpen(false);
+                    }
+                  }}
+                  className="w-8 h-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
+                  aria-label={rvTab === 'custom' ? 'Вернуться в мини-дом' : 'Свернуть панель мини-дома'}
+                  title={rvTab === 'custom' ? 'Вернуться в мини-дом' : 'Свернуть панель мини-дома'}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRvMenuOpen(false);
-                    onReturnToDriverSeat();
-                  }}
-                  className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-amber-500/25 border-amber-300/70 text-amber-50 ${
-                    snapshot.rvNearbyStation === 'cab' ? 'ring-2 ring-amber-300' : ''
-                  }`}
-                >
-                  <Car className="w-3.5 h-3.5 text-amber-200 shrink-0" />
-                  <span className="truncate">За руль</span>
-                </button>
-
-                {snapshot.canExitVehicle && !snapshot.autopilotActive && (
+              {rvTab === 'home' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setRvMenuOpen(false);
-                      onExitVehicle();
+                      setRvTab('home');
+                      onSetRvCustomizing(false);
+                      onReturnToDriverSeat();
                     }}
-                    className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/25 border-emerald-300/70 text-emerald-50 ${
-                      snapshot.rvNearbyStation === 'exit' ? 'ring-2 ring-amber-300' : ''
+                    className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-amber-500/25 border-amber-300/70 text-amber-50 ${
+                      snapshot.rvNearbyStation === 'cab' ? 'ring-2 ring-amber-300' : ''
                     }`}
                   >
+                    <Car className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                    <span className="truncate">За руль</span>
+                  </button>
+
+                  {snapshot.canExitVehicle && !snapshot.autopilotActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRvMenuOpen(false);
+                        setRvTab('home');
+                        onSetRvCustomizing(false);
+                        onExitVehicle();
+                      }}
+                      className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/25 border-emerald-300/70 text-emerald-50 ${
+                        snapshot.rvNearbyStation === 'exit' ? 'ring-2 ring-amber-300' : ''
+                      }`}
+                    >
                     <DoorOpen className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
                     <span className="truncate">На улицу</span>
                   </button>
@@ -3461,25 +3632,287 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   </span>
                 </button>
 
-                {!inAnySpace && (
-                  <button
-                    type="button"
-                    onClick={onToggleFlight}
-                    className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
-                      isAir
-                        ? 'bg-sky-500/30 border-sky-300 text-white'
-                        : 'bg-white/5 border-white/15 text-sky-100'
-                    }`}
-                  >
-                    {isAir ? (
-                      <PlaneLanding className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                    ) : (
-                      <PlaneTakeoff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    )}
-                    <span className="truncate">{isAir ? 'На дорогу' : 'В облака'}</span>
-                  </button>
-                )}
-              </div>
+                  {!inAnySpace && (
+                    <button
+                      type="button"
+                      onClick={onToggleFlight}
+                      className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                        isAir
+                          ? 'bg-sky-500/30 border-sky-300 text-white'
+                          : 'bg-white/5 border-white/15 text-sky-100'
+                      }`}
+                    >
+                      {isAir ? (
+                        <PlaneLanding className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                      ) : (
+                        <PlaneTakeoff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      )}
+                      <span className="truncate">{isAir ? 'На дорогу' : 'В облака'}</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3 pb-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <span>Внешний обзор 360° · вращайте свайпом по экрану или стиком</span>
+                    <button
+                      type="button"
+                      onClick={onResetVehicleCustom}
+                      className="px-2.5 py-1 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Сбросить</span>
+                    </button>
+                  </div>
+
+                  {/* Body color */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5">
+                        <Paintbrush className="w-3.5 h-3.5 text-sky-300" />
+                        <span>Цвет кузова</span>
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                        <span>Свой оттенок</span>
+                        <input
+                          type="color"
+                          value={snapshot.vehicleCustom.bodyColor}
+                          onChange={(e) => onUpdateVehicleCustom({ bodyColor: e.target.value })}
+                          className="w-6 h-6 rounded border border-white/25 bg-transparent cursor-pointer p-0"
+                          aria-label="Выбрать произвольный цвет кузова"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {BODY_COLOR_PRESETS.map((preset) => {
+                        const selected =
+                          snapshot.vehicleCustom.bodyColor.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ bodyColor: preset.hex })}
+                            title={preset.label}
+                            aria-label={preset.label}
+                            className={`w-8 h-8 rounded-xl border transition-transform active:scale-95 flex items-center justify-center ${
+                              selected
+                                ? 'border-white ring-2 ring-sky-400 scale-105'
+                                : 'border-white/25 hover:border-white/60'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          >
+                            {selected && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Paint finish */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-100 block">Покрытие кузова</span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {PAINT_FINISH_OPTIONS.map((opt) => {
+                        const active = snapshot.vehicleCustom.paintFinish === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ paintFinish: opt.id })}
+                            className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                              active
+                                ? 'bg-sky-500/30 border-sky-300 text-white'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Wheels style & color */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5">
+                      <CircleDot className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Колёсные диски</span>
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {WHEEL_STYLE_OPTIONS.map((opt) => {
+                        const active = snapshot.vehicleCustom.wheelStyle === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ wheelStyle: opt.id })}
+                            className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                              active
+                                ? 'bg-amber-500/30 border-amber-300 text-white'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                      <span className="text-[11px] text-slate-400 mr-1">Цвет дисков:</span>
+                      {WHEEL_COLOR_PRESETS.map((preset) => {
+                        const selected =
+                          snapshot.vehicleCustom.wheelColor.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ wheelColor: preset.hex })}
+                            title={preset.label}
+                            aria-label={`Цвет дисков: ${preset.label}`}
+                            className={`w-7 h-7 rounded-lg border transition-transform active:scale-95 flex items-center justify-center ${
+                              selected
+                                ? 'border-white ring-2 ring-amber-400 scale-105'
+                                : 'border-white/25 hover:border-white/60'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          >
+                            {selected && <Check className="w-3 h-3 text-white drop-shadow" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Accent glow & underglow */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                        <span>Цвет подсветки и неона</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVehicleCustom({ underglowOn: !snapshot.vehicleCustom.underglowOn })
+                        }
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                          snapshot.vehicleCustom.underglowOn
+                            ? 'bg-cyan-500/30 border-cyan-300 text-cyan-50'
+                            : 'bg-white/5 border-white/15 text-slate-300'
+                        }`}
+                      >
+                        {snapshot.vehicleCustom.underglowOn ? 'Днище ✓' : 'Днище выкл'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {GLOW_COLOR_PRESETS.map((preset) => {
+                        const selected =
+                          (snapshot.vehicleCustom.glowColor?.toLowerCase() ?? null) ===
+                          (preset.hex?.toLowerCase() ?? null);
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ glowColor: preset.hex })}
+                            title={preset.label}
+                            className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                              selected
+                                ? 'border-white ring-1 ring-cyan-300 bg-white/15 text-white'
+                                : 'border-white/20 bg-white/5 text-slate-200 hover:bg-white/10'
+                            }`}
+                          >
+                            {preset.hex && (
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                                style={{ backgroundColor: preset.hex }}
+                              />
+                            )}
+                            <span>{preset.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Headlight color */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-100 block">Оттенок головных фар</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {HEADLIGHT_COLOR_PRESETS.map((preset) => {
+                        const selected =
+                          snapshot.vehicleCustom.headlightColor.toLowerCase() ===
+                          preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => onUpdateVehicleCustom({ headlightColor: preset.hex })}
+                            className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                              selected
+                                ? 'border-white ring-1 ring-amber-300 bg-white/15 text-white'
+                                : 'border-white/20 bg-white/5 text-slate-200 hover:bg-white/10'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                              style={{ backgroundColor: preset.hex }}
+                            />
+                            <span>{preset.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Body kits & aero */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-100 block">Обвес и акценты</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVehicleCustom({ roofSpoiler: !snapshot.vehicleCustom.roofSpoiler })
+                        }
+                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                          snapshot.vehicleCustom.roofSpoiler
+                            ? 'bg-emerald-500/30 border-emerald-300 text-white'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {snapshot.vehicleCustom.roofSpoiler ? 'Спойлер ✓' : 'Спойлер'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVehicleCustom({ roofRack: !snapshot.vehicleCustom.roofRack })
+                        }
+                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                          snapshot.vehicleCustom.roofRack
+                            ? 'bg-emerald-500/30 border-emerald-300 text-white'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {snapshot.vehicleCustom.roofRack ? 'Багажник ✓' : 'Багажник'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVehicleCustom({ sideStripe: !snapshot.vehicleCustom.sideStripe })
+                        }
+                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                          snapshot.vehicleCustom.sideStripe
+                            ? 'bg-emerald-500/30 border-emerald-300 text-white'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {snapshot.vehicleCustom.sideStripe ? 'Полосы ✓' : 'Полосы'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

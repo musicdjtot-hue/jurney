@@ -173,12 +173,12 @@ export class RpgCombatSystem {
     this.heldWeaponGroup.position.set(0.28, -0.25, -0.44);
     this.heldWeaponGroup.visible = false;
 
-    const handleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.78 });
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.28, metalness: 0.84 });
-    const handSkinMat = new THREE.MeshStandardMaterial({ color: 0xe6b496, roughness: 0.66, metalness: 0.04 });
-    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.58, metalness: 0.22 });
-    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x182234, roughness: 0.78, metalness: 0.1 });
-    const cuffMat = new THREE.MeshStandardMaterial({ color: 0x3b495e, roughness: 0.32, metalness: 0.76 });
+    const handleMat = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.48, metalness: 0.52 });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3b4657, roughness: 0.46, metalness: 0.42 });
+    const handSkinMat = new THREE.MeshStandardMaterial({ color: 0xe6b496, roughness: 0.68, metalness: 0.02 });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.62, metalness: 0.16 });
+    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x182234, roughness: 0.8, metalness: 0.08 });
+    const cuffMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.45 });
     this.blasterTipMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
     this.saberBladeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
     this.saberGlowMat = new THREE.MeshBasicMaterial({

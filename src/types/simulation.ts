@@ -62,6 +62,36 @@ export interface LandingSite {
 
 export type VehicleTypeId = 'coupe';
 
+export type VehiclePaintFinish = 'metallic' | 'gloss' | 'matte' | 'pearl';
+
+export type VehicleWheelStyle = 'turbine' | 'sport' | 'aero' | 'offroad';
+
+export interface VehicleCustomization {
+  bodyColor: string;
+  paintFinish: VehiclePaintFinish;
+  wheelStyle: VehicleWheelStyle;
+  wheelColor: string;
+  glowColor: string | null;
+  headlightColor: string;
+  underglowOn: boolean;
+  roofSpoiler: boolean;
+  roofRack: boolean;
+  sideStripe: boolean;
+}
+
+export const DEFAULT_VEHICLE_CUSTOMIZATION: VehicleCustomization = {
+  bodyColor: '#161f2e',
+  paintFinish: 'metallic',
+  wheelStyle: 'turbine',
+  wheelColor: '#475569',
+  glowColor: null,
+  headlightColor: '#e0f2fe',
+  underglowOn: true,
+  roofSpoiler: false,
+  roofRack: false,
+  sideStripe: false,
+};
+
 export type RvPose = 'stand' | 'lie';
 
 export type RvStationKind =
@@ -380,6 +410,8 @@ export interface SimulationSnapshot {
   rvWindowTinted: boolean;
   rvFridgeOpen: boolean;
   rvSunroofOpen: boolean;
+  rvCustomizing: boolean;
+  vehicleCustom: VehicleCustomization;
   companionLocation: CompanionLocation;
   companionRvActivity: string | null;
   pedestriansHitCount: number;

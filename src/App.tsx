@@ -4,18 +4,20 @@ import { RpgInventoryModal } from './components/RpgInventoryModal';
 import { CoruscantEngine } from './engine/CoruscantEngine';
 import { createDefaultRpgState } from './engine/rpgCatalog';
 import { DEFAULT_AUDIO_SETTINGS, DEFAULT_GAMEPLAY_SETTINGS } from './engine/saveSystem';
-import type {
-  AudioSettings,
-  CabinThemeId,
-  GameplaySettings,
-  LootAutoCollectSettings,
-  RpgOwnerTarget,
-  RpgSlot,
-  SeasonSetting,
-  SimulationSnapshot,
-  SteeringMode,
-  TimePreset,
-  WeatherSetting,
+import {
+  DEFAULT_VEHICLE_CUSTOMIZATION,
+  type AudioSettings,
+  type CabinThemeId,
+  type GameplaySettings,
+  type LootAutoCollectSettings,
+  type RpgOwnerTarget,
+  type RpgSlot,
+  type SeasonSetting,
+  type SimulationSnapshot,
+  type SteeringMode,
+  type TimePreset,
+  type VehicleCustomization,
+  type WeatherSetting,
 } from './types/simulation';
 
 const INITIAL_SNAPSHOT: SimulationSnapshot = {
@@ -90,6 +92,8 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   rvSunroofOpen: false,
   companionLocation: 'cab',
   companionRvActivity: null,
+  rvCustomizing: false,
+  vehicleCustom: DEFAULT_VEHICLE_CUSTOMIZATION,
   pedestriansHitCount: 0,
   autopilotActive: false,
   autopilotMode: 'off',
@@ -333,7 +337,11 @@ export default function App() {
 
       if (!e.repeat && e.code === 'KeyI') {
         e.preventDefault();
-        setInventoryOpen((prev) => !prev);
+        setInventoryOpen((prev) => {
+          const next = !prev;
+          if (next) engineRef.current?.setRvCustomizing(false);
+          return next;
+        });
         return;
       }
 
@@ -475,6 +483,21 @@ export default function App() {
   const handleServeRvCoffee = useCallback(() => {
     hapticTap(14);
     engineRef.current?.serveRvCoffeeToCompanion();
+  }, []);
+
+  const handleSetRvCustomizing = useCallback((active: boolean, panelOpen = true) => {
+    hapticTap(10);
+    engineRef.current?.setRvCustomizing(active, panelOpen);
+  }, []);
+
+  const handleUpdateVehicleCustom = useCallback((partial: Partial<VehicleCustomization>) => {
+    hapticTap(8);
+    engineRef.current?.updateVehicleCustomization(partial);
+  }, []);
+
+  const handleResetVehicleCustom = useCallback(() => {
+    hapticTap(12);
+    engineRef.current?.resetVehicleCustomization();
   }, []);
 
   const handleToggleCabinAudio = useCallback(() => {
@@ -709,7 +732,11 @@ export default function App() {
 
   const handleToggleInventory = useCallback(() => {
     hapticTap(10);
-    setInventoryOpen((prev) => !prev);
+    setInventoryOpen((prev) => {
+      const next = !prev;
+      if (next) engineRef.current?.setRvCustomizing(false);
+      return next;
+    });
   }, []);
 
   const handleEquipRpgItem = useCallback((uid: string, target: RpgOwnerTarget, slotOverride?: RpgSlot) => {
@@ -780,6 +807,7 @@ export default function App() {
     setSettingsOpen(false);
     setJournalOpen(false);
     setCafeReply(null);
+    engineRef.current?.setRvCustomizing(false);
     setCafeOpen(true);
   }, []);
 
@@ -947,14 +975,22 @@ export default function App() {
           hapticTap(8);
           setJournalOpen(false);
           setCafeOpen(false);
-          setSettingsOpen((prev) => !prev);
+          setSettingsOpen((prev) => {
+            const next = !prev;
+            if (next) engineRef.current?.setRvCustomizing(false);
+            return next;
+          });
         }}
         journalOpen={journalOpen}
         onToggleJournal={() => {
           hapticTap(8);
           setSettingsOpen(false);
           setCafeOpen(false);
-          setJournalOpen((prev) => !prev);
+          setJournalOpen((prev) => {
+            const next = !prev;
+            if (next) engineRef.current?.setRvCustomizing(false);
+            return next;
+          });
         }}
         cafeOpen={cafeOpen}
         cafeReply={cafeReply}
@@ -1016,6 +1052,9 @@ export default function App() {
         onToggleRvSunroof={handleToggleRvSunroof}
         onUseRvFridge={handleUseRvFridge}
         onServeRvCoffee={handleServeRvCoffee}
+        onSetRvCustomizing={handleSetRvCustomizing}
+        onUpdateVehicleCustom={handleUpdateVehicleCustom}
+        onResetVehicleCustom={handleResetVehicleCustom}
         onCallCompanionToCab={handleCallCompanionToCab}
         onSendCompanionToRv={handleSendCompanionToRv}
         onSaveGame={handleSaveGame}

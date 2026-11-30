@@ -6,6 +6,7 @@ import { BlondeWalkerRig, type CompanionPose } from './companion';
 import { QuestManager } from './events';
 import { InteriorScene, type InteriorSeatAnchor } from './interior';
 import { VehiclePhysics, type BuildingFootprint } from './physics';
+import { PostProcessingPipeline } from './postprocessing';
 import {
   STARTER_PLANETS,
   SpaceSystem,
@@ -44,37 +45,39 @@ import {
   isSharedWearable,
   rollLootDrop,
 } from './rpgCatalog';
-import type {
-  AudioSettings,
-  AutopilotMode,
-  CabinThemeId,
-  CompanionLocation,
-  ControlInputs,
-  GameplaySettings,
-  InteriorMode,
-  InteriorPose,
-  LandingSite,
-  LootAutoCollectSettings,
-  PassengerQuestState,
-  PlanetId,
-  PlanetMarker,
-  RoadsideChatState,
-  RpgEquipMap,
-  RpgItem,
-  RpgOwnerTarget,
-  RpgSlot,
-  RpgStateSnapshot,
-  RvPose,
-  RvStationKind,
-  SaveMetaSnapshot,
-  SeasonId,
-  SeasonSetting,
-  SimulationSnapshot,
-  SpecialSpotInfo,
-  TimePreset,
-  VehicleFlightState,
-  WeatherMode,
-  WeatherSetting,
+import {
+  DEFAULT_VEHICLE_CUSTOMIZATION,
+  type AudioSettings,
+  type AutopilotMode,
+  type CabinThemeId,
+  type CompanionLocation,
+  type ControlInputs,
+  type GameplaySettings,
+  type InteriorMode,
+  type InteriorPose,
+  type LandingSite,
+  type LootAutoCollectSettings,
+  type PassengerQuestState,
+  type PlanetId,
+  type PlanetMarker,
+  type RoadsideChatState,
+  type RpgEquipMap,
+  type RpgItem,
+  type RpgOwnerTarget,
+  type RpgSlot,
+  type RpgStateSnapshot,
+  type RvPose,
+  type RvStationKind,
+  type SaveMetaSnapshot,
+  type SeasonId,
+  type SeasonSetting,
+  type SimulationSnapshot,
+  type SpecialSpotInfo,
+  type TimePreset,
+  type VehicleCustomization,
+  type VehicleFlightState,
+  type WeatherMode,
+  type WeatherSetting,
 } from '../types/simulation';
 
 const _velVec = new THREE.Vector3();
@@ -88,6 +91,7 @@ const _muzzlePos = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
 const _aimTarget = new THREE.Vector3();
 const _boltDir = new THREE.Vector3();
+const _previewTarget = new THREE.Vector3();
 
 const SEASON_CYCLE: SeasonId[] = ['spring', 'summer', 'autumn', 'winter'];
 const SEASON_LABELS: Record<SeasonId, string> = {
@@ -96,6 +100,25 @@ const SEASON_LABELS: Record<SeasonId, string> = {
   autumn: 'Осень',
   winter: 'Зима',
 };
+const EMPTY_LANDING_SITES: LandingSite[] = [];
+const RV_COMPANION_WAYPOINTS: {
+  x: number;
+  z: number;
+  heading: number;
+  pose: CompanionPose;
+  label: string;
+}[] = [
+  { x: -0.18, z: 1.42, heading: Math.PI / 2, pose: 'walk', label: 'Готовит кофе в мини-доме' },
+  { x: 0.34, z: 1.52, heading: -Math.PI / 2, pose: 'sit', label: 'Смотрит телевизор' },
+  { x: 0.25, z: 2.55, heading: -Math.PI / 2, pose: 'walk', label: 'Любуется видом из окна' },
+  { x: 0.42, z: 3.65, heading: 0, pose: 'sit', label: 'Отдыхает на кровати' },
+];
+const CRUISE_ROAD_DIRS = [
+  { idx: 0, fx: 0, fz: -1, heading: 0 },
+  { idx: 1, fx: 1, fz: 0, heading: -Math.PI / 2 },
+  { idx: 2, fx: 0, fz: 1, heading: Math.PI },
+  { idx: 3, fx: -1, fz: 0, heading: Math.PI / 2 },
+] as const;
 
 function getTimeLabel(t: number): string {
   const norm = ((t % 1) + 1) % 1;
@@ -113,6 +136,8 @@ export class CoruscantEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private postFx: PostProcessingPipeline;
+  private postFxDisabledByPerf = false;
   private isSoftwareGl: boolean;
   private isLowTierGpu: boolean;
   private isTouchDevice: boolean;
@@ -123,6 +148,24 @@ export class CoruscantEngine {
   private perfFrameCount = 0;
   private perfAccumMs = 0;
   private fastFramesStreak = 0;
+  private readonly nearbyVehicleObstacles: BuildingFootprint[] = [];
+  private readonly canWalkWorld = (wx: number, wz: number) => this.world.canWalkAt(wx, wz);
+  private readonly clampInteriorBounds = (pos: THREE.Vector3) =>
+    this.interior.clampPlayerPosition(this.interiorMode, pos);
+  private readonly outdoorPhysicsOpts = {
+    holdHands: false,
+    engineRunning: true,
+    offRoad: false,
+    winterSnow: false,
+    autopilotActive: false,
+  };
+  private readonly interiorPhysicsOpts = {
+    holdHands: false,
+    freezeWalking: false,
+    skipCarCollision: true,
+    clampWalkBounds: this.clampInteriorBounds,
+    engineRunning: true,
+  };
 
   private vehicleGroup = new THREE.Group();
   private walkerGroup = new THREE.Group();
@@ -314,6 +357,14 @@ export class CoruscantEngine {
   private rvWindowTinted = false;
   private rvFridgeOpen = false;
   private rvSunroofOpen = false;
+  private rvCustomizing = false;
+  private rvCustomPanelOpen = true;
+  private rvPreviewYaw = 0.85;
+  private rvPreviewPitch = 0.2;
+  private rvPreviewLookY = -0.32;
+  private vehicleCustom: VehicleCustomization = { ...DEFAULT_VEHICLE_CUSTOMIZATION };
+  private readonly baseEnvIntensity = 0.48;
+  private currentTintAttenuation = 0;
   private companionLocation: CompanionLocation = 'cab';
   private rvCompLocalPos = new THREE.Vector3(0.22, 0.195, 1.85);
   private rvCompHeading = 0;
@@ -363,7 +414,7 @@ export class CoruscantEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.96;
     this.baseMaxDpr = this.isSoftwareGl
       ? 1
       : this.isLowTierGpu
@@ -403,6 +454,7 @@ export class CoruscantEngine {
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
     this.scene.environment = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+    this.scene.environmentIntensity = this.baseEnvIntensity;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
@@ -427,6 +479,14 @@ export class CoruscantEngine {
     this.walkerCompanion.group.visible = false;
     this.rpgCombat = new RpgCombatSystem(this.scene);
     this.camera.add(this.rpgCombat.heldWeaponGroup);
+    this.postFx = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      container.clientWidth || window.innerWidth,
+      Math.max(1, container.clientHeight || window.innerHeight),
+      this.currentDpr,
+    );
     this.applyGraphicsQuality(this.graphicsQuality, false);
 
     this.physics.setOnPlanetSwitch((planetId: PlanetId, centerX = 0, centerZ = 0) => {
@@ -480,6 +540,8 @@ export class CoruscantEngine {
       this.applySaveData(existingSave, false);
     } else {
       this.syncRpgAppearance();
+      this.cockpit.applyCustomization(this.vehicleCustom);
+      this.headlight.color.set(this.vehicleCustom.headlightColor);
     }
 
     if (!this.isSoftwareGl) {
@@ -1110,6 +1172,7 @@ export class CoruscantEngine {
     this.roadsideChat = null;
     this.rpgCombat.setRoadsideNpc(false);
     this.isInRvCabin = true;
+    this.rvCustomizing = false;
     this.rvPose = 'stand';
     this.rvPlayerLocalPos.set(0, 0.195, 1.05);
     this.rvLookYaw = Math.PI;
@@ -1134,9 +1197,52 @@ export class CoruscantEngine {
     return true;
   }
 
+  public setRvCustomizing(active: boolean, panelOpen = true): void {
+    const next = Boolean(active && this.isInRvCabin);
+    this.rvCustomPanelOpen = panelOpen;
+    if (this.rvCustomizing === next) return;
+    this.rvCustomizing = next;
+    this.lookStickX = 0;
+    this.lookStickY = 0;
+    if (next) {
+      this.rvPreviewYaw = 0.85;
+      this.rvPreviewPitch = 0.2;
+      const aspect = this.camera.aspect || 1;
+      this.rvPreviewLookY = panelOpen ? (aspect < 1 ? -0.58 : -0.32) : 0.92;
+    } else if (this.isInRvCabin) {
+      if (this.rvPose === 'lie') {
+        const anchor = this.cockpit.getRvBedCameraAnchor();
+        this.camera.position.copy(anchor.pos);
+      } else {
+        this.camera.position.set(this.rvPlayerLocalPos.x, 1.66, this.rvPlayerLocalPos.z);
+      }
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(this.rvLookPitch, this.rvLookYaw, 0);
+    }
+  }
+
+  public updateVehicleCustomization(partial: Partial<VehicleCustomization>): void {
+    this.vehicleCustom = {
+      ...this.vehicleCustom,
+      ...partial,
+    };
+    this.cockpit.applyCustomization(this.vehicleCustom);
+    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.saveGame(false);
+  }
+
+  public resetVehicleCustomization(): void {
+    this.vehicleCustom = { ...DEFAULT_VEHICLE_CUSTOMIZATION };
+    this.cockpit.applyCustomization(this.vehicleCustom);
+    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.quests.showToast('Внешний вид авто сброшен к стандартному', 2.4);
+    this.saveGame(false);
+  }
+
   public returnToDriverSeat(): void {
     if (!this.isInRvCabin) return;
     this.isInRvCabin = false;
+    this.rvCustomizing = false;
     this.rvPose = 'stand';
     this.lookYaw = 0;
     this.lookPitch = 0;
@@ -1312,12 +1418,19 @@ export class CoruscantEngine {
 
     this.currentDpr = Math.min(window.devicePixelRatio || 1, this.baseMaxDpr);
     this.renderer.setPixelRatio(this.currentDpr);
+    this.postFxDisabledByPerf = false;
+    this.postFx.setSize(
+      this.container.clientWidth || window.innerWidth,
+      Math.max(1, this.container.clientHeight || window.innerHeight),
+      this.currentDpr,
+    );
+    this.postFx.setEnabled(!this.isSoftwareGl && !this.isLowTierGpu && q >= 0.48);
 
     const allowShadows = !this.isSoftwareGl && (this.isLowTierGpu ? q >= 0.72 : q >= 0.35);
     this.renderer.shadowMap.enabled = allowShadows;
     this.sky.sunLight.castShadow = allowShadows;
 
-    this.sky.setQualityScale(q);
+    this.sky.setQualityScale(q, this.isTouchDevice);
     this.world.setQualityProfile(q, this.isLowTierGpu || this.isSoftwareGl, this.isTouchDevice);
     this.cockpit.setWeatherDetail(q < 0.3 ? 0 : 1);
 
@@ -1547,6 +1660,7 @@ export class CoruscantEngine {
       rvWindowTinted: this.rvWindowTinted,
       rvSunroofOpen: this.rvSunroofOpen,
       companionLocation: this.companionLocation,
+      vehicleCustom: { ...this.vehicleCustom },
       rpgState: {
         hp: this.rpgHp,
         playerInventory: this.playerInventory,
@@ -1616,6 +1730,7 @@ export class CoruscantEngine {
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
     this.isInRvCabin = false;
+    this.rvCustomizing = false;
     this.rvPose = 'stand';
     this.rvLightsOn = true;
     this.rvTvOn = false;
@@ -1624,6 +1739,9 @@ export class CoruscantEngine {
     this.rvWindowTinted = false;
     this.rvFridgeOpen = false;
     this.rvSunroofOpen = false;
+    this.vehicleCustom = { ...DEFAULT_VEHICLE_CUSTOMIZATION };
+    this.cockpit.applyCustomization(this.vehicleCustom);
+    this.headlight.color.set(this.vehicleCustom.headlightColor);
     this.companionLocation = 'cab';
     this.rvCompActivity = null;
     this.cabinTintDark = false;
@@ -1691,6 +1809,7 @@ export class CoruscantEngine {
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
     this.isInRvCabin = false;
+    this.rvCustomizing = false;
     this.rvPose = 'stand';
     this.leftWindowOpen = false;
     this.rightWindowOpen = false;
@@ -1716,6 +1835,12 @@ export class CoruscantEngine {
     this.rvWindowTinted = Boolean(save.rvWindowTinted);
     this.rvFridgeOpen = false;
     this.rvSunroofOpen = Boolean(save.rvSunroofOpen);
+    this.vehicleCustom = {
+      ...DEFAULT_VEHICLE_CUSTOMIZATION,
+      ...(save.vehicleCustom ?? {}),
+    };
+    this.cockpit.applyCustomization(this.vehicleCustom);
+    this.headlight.color.set(this.vehicleCustom.headlightColor);
     this.companionLocation = save.companionLocation ?? 'cab';
     this.hasCompanion = save.hasCompanion ?? true;
     this.timePreset = save.timePreset ?? 'auto';
@@ -1992,6 +2117,7 @@ export class CoruscantEngine {
     this.rpgCombat.setRoadsideNpc(false);
     this.autopilotActive = false;
     this.isInRvCabin = false;
+    this.rvCustomizing = false;
     this.rvPose = 'stand';
     const exited = rooftopClub
       ? this.physics.exitVehicle({
@@ -2214,6 +2340,8 @@ export class CoruscantEngine {
   private enterInterior(mode: 'cafe' | 'hotel' | 'observatory' | 'serbos', label: string): void {
     this.autopilotMode = 'off';
     this.autopilotActive = false;
+    this.isInRvCabin = false;
+    this.rvCustomizing = false;
     if (!this.physics.isWalking) {
       if (!this.physics.exitVehicle()) return;
       this.enteredFromCar = true;
@@ -2546,6 +2674,7 @@ export class CoruscantEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.postFx.setSize(w, h, this.currentDpr);
   };
 
   private handleContextLost = (e: Event): void => {
@@ -2591,6 +2720,11 @@ export class CoruscantEngine {
     }
 
     if (this.isInRvCabin) {
+      if (this.rvCustomizing) {
+        this.rvPreviewYaw -= dx * 0.0065;
+        this.rvPreviewPitch = THREE.MathUtils.clamp(this.rvPreviewPitch + dy * 0.0045, 0.04, 0.82);
+        return;
+      }
       this.rvLookYaw -= dx * 0.0042;
       this.rvLookPitch = THREE.MathUtils.clamp(this.rvLookPitch - dy * 0.0036, -0.95, 0.95);
       return;
@@ -2700,11 +2834,19 @@ export class CoruscantEngine {
           this.perfAccumMs = 0;
           this.perfFrameCount = 0;
 
-          if (avgMs > 38) {
+          if (avgMs > 36) {
             this.fastFramesStreak = 0;
-            if (this.currentDpr > this.minAdaptiveDpr + 0.02) {
+            if (this.postFx.isEnabled() && avgMs > 38) {
+              this.postFx.setEnabled(false);
+              this.postFxDisabledByPerf = true;
+            } else if (this.currentDpr > this.minAdaptiveDpr + 0.02) {
               this.currentDpr = Math.max(this.minAdaptiveDpr, Number((this.currentDpr - 0.12).toFixed(2)));
               this.renderer.setPixelRatio(this.currentDpr);
+              this.postFx.setSize(
+                this.container.clientWidth || window.innerWidth,
+                Math.max(1, this.container.clientHeight || window.innerHeight),
+                this.currentDpr,
+              );
             } else if (avgMs > 46 && this.renderer.shadowMap.enabled) {
               this.renderer.shadowMap.enabled = false;
               this.sky.sunLight.castShadow = false;
@@ -2716,6 +2858,22 @@ export class CoruscantEngine {
               this.fastFramesStreak = 0;
               this.currentDpr = Math.min(targetMax, Number((this.currentDpr + 0.08).toFixed(2)));
               this.renderer.setPixelRatio(this.currentDpr);
+              this.postFx.setSize(
+                this.container.clientWidth || window.innerWidth,
+                Math.max(1, this.container.clientHeight || window.innerHeight),
+                this.currentDpr,
+              );
+            } else if (
+              avgMs < 17 &&
+              this.fastFramesStreak >= 4 &&
+              this.postFxDisabledByPerf &&
+              !this.isSoftwareGl &&
+              !this.isLowTierGpu &&
+              this.graphicsQuality >= 0.48
+            ) {
+              this.fastFramesStreak = 0;
+              this.postFxDisabledByPerf = false;
+              this.postFx.setEnabled(true);
             }
           } else {
             this.fastFramesStreak = 0;
@@ -3149,12 +3307,21 @@ export class CoruscantEngine {
     } else if (this.isInRvCabin) {
       this.stickMovedCamera = false;
       if (stickActive) {
-        this.rvLookYaw -= this.lookStickX * 2.1 * stickSens * delta;
-        this.rvLookPitch = THREE.MathUtils.clamp(
-          this.rvLookPitch - this.lookStickY * 1.7 * stickSens * delta,
-          -0.95,
-          0.95,
-        );
+        if (this.rvCustomizing) {
+          this.rvPreviewYaw -= this.lookStickX * 2.2 * stickSens * delta;
+          this.rvPreviewPitch = THREE.MathUtils.clamp(
+            this.rvPreviewPitch - this.lookStickY * 1.4 * stickSens * delta,
+            0.04,
+            0.82,
+          );
+        } else {
+          this.rvLookYaw -= this.lookStickX * 2.1 * stickSens * delta;
+          this.rvLookPitch = THREE.MathUtils.clamp(
+            this.rvLookPitch - this.lookStickY * 1.7 * stickSens * delta,
+            -0.95,
+            0.95,
+          );
+        }
       }
     } else if (this.autopilotActive) {
       this.stickMovedCamera = false;
@@ -3278,26 +3445,47 @@ export class CoruscantEngine {
       };
     }
 
-    this.physics.update(
-      delta,
-      driveInputs,
-      this.activeWeather,
-      elapsed,
-      walkObstacles,
-      insideInterior ? undefined : (wx, wz) => this.world.canWalkAt(wx, wz),
-      insideInterior
-        ? {
-            holdHands: this.quests.holdHands && this.hasCompanion,
-            freezeWalking: this.interiorPose !== 'stand',
-            skipCarCollision: true,
-            clampWalkBounds: (pos) => this.interior.clampPlayerPosition(this.interiorMode, pos),
-            engineRunning: this.engineRunning,
-          }
-        : {
-            holdHands: this.quests.holdHands && this.hasCompanion,
-            engineRunning: this.engineRunning,
-          },
-    );
+    const physicsObstacles = insideInterior
+      ? walkObstacles
+      : this.world.fillBuildingsNear(
+          isWalking ? this.physics.walkerPos.x : this.physics.position.x,
+          isWalking ? this.physics.walkerPos.z : this.physics.position.z,
+          44,
+          this.nearbyVehicleObstacles,
+        );
+
+    if (insideInterior) {
+      this.interiorPhysicsOpts.holdHands = this.quests.holdHands && this.hasCompanion;
+      this.interiorPhysicsOpts.freezeWalking = this.interiorPose !== 'stand';
+      this.interiorPhysicsOpts.engineRunning = this.engineRunning;
+      this.physics.update(
+        delta,
+        driveInputs,
+        this.activeWeather,
+        elapsed,
+        physicsObstacles,
+        undefined,
+        this.interiorPhysicsOpts,
+      );
+    } else {
+      this.outdoorPhysicsOpts.holdHands = this.quests.holdHands && this.hasCompanion;
+      this.outdoorPhysicsOpts.engineRunning = this.engineRunning;
+      this.outdoorPhysicsOpts.offRoad =
+        !isWalking &&
+        this.physics.flightState === 'road' &&
+        this.world.isOffRoadAt(this.physics.position.x, this.physics.position.z);
+      this.outdoorPhysicsOpts.winterSnow = this.activeSeason === 'winter';
+      this.outdoorPhysicsOpts.autopilotActive = this.autopilotActive;
+      this.physics.update(
+        delta,
+        driveInputs,
+        this.activeWeather,
+        elapsed,
+        physicsObstacles,
+        this.canWalkWorld,
+        this.outdoorPhysicsOpts,
+      );
+    }
 
     if ((inSpaceView || this.physics.spaceFactor > 0.25) && (this.leftWindowOpen || this.rightWindowOpen)) {
       this.leftWindowOpen = false;
@@ -3406,7 +3594,24 @@ export class CoruscantEngine {
         this.camera.rotation.x = this.physics.walkerPitch;
       }
     } else if (this.isInRvCabin) {
-      if (this.rvPose === 'lie') {
+      if (this.rvCustomizing) {
+        const aspect = this.camera.aspect || 1;
+        const previewDist =
+          aspect < 1 ? THREE.MathUtils.clamp(6.8 / Math.max(0.4, aspect), 9.4, 13.8) : 8.5;
+        const targetLookY = this.rvCustomPanelOpen ? (aspect < 1 ? -0.58 : -0.32) : 0.92;
+        this.rvPreviewLookY = THREE.MathUtils.damp(this.rvPreviewLookY, targetLookY, 9, delta);
+        const horiz = Math.cos(this.rvPreviewPitch) * previewDist;
+        const targetX = Math.sin(this.rvPreviewYaw) * horiz;
+        const targetY = 0.95 + Math.sin(this.rvPreviewPitch) * previewDist;
+        const targetZ = 1.2 + Math.cos(this.rvPreviewYaw) * horiz;
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 10, delta);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetY, 10, delta);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetZ, 10, delta);
+        this.vehicleGroup.updateMatrixWorld(true);
+        _previewTarget.set(0, this.rvPreviewLookY, 1.2);
+        this.vehicleGroup.localToWorld(_previewTarget);
+        this.camera.lookAt(_previewTarget);
+      } else if (this.rvPose === 'lie') {
         const anchor = this.cockpit.getRvBedCameraAnchor();
         this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, anchor.pos.x, 8, delta);
         this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, anchor.pos.y, 8, delta);
@@ -3576,7 +3781,7 @@ export class CoruscantEngine {
         ? this.physics.walkerPos
         : refPos;
 
-    const { nightFactor } = this.sky.update(
+    const { nightFactor, lightning } = this.sky.update(
       this.timeOfDay,
       this.activeWeather,
       this.weatherBlend,
@@ -3586,6 +3791,27 @@ export class CoruscantEngine {
       delta,
       this.activeSeason,
     );
+
+    let targetTintBlock = 0;
+    if (!insideInterior && !isWalking && !inSpaceView) {
+      if (!this.isInRvCabin && this.cabinTintDark) {
+        const openLeak = (this.leftWindowOpen ? 0.34 : 0) + (this.rightWindowOpen ? 0.34 : 0);
+        targetTintBlock = Math.max(0, 0.97 - openLeak);
+      } else if (this.isInRvCabin && !this.rvCustomizing && this.rvWindowTinted) {
+        const roofLeak = this.rvSunroofOpen ? 0.28 : 0;
+        targetTintBlock = Math.max(0, 0.97 - roofLeak);
+      }
+    }
+    this.currentTintAttenuation = THREE.MathUtils.damp(
+      this.currentTintAttenuation,
+      targetTintBlock,
+      7,
+      delta,
+    );
+    const extLightScale = 1 - this.currentTintAttenuation;
+    this.sky.sunLight.intensity *= extLightScale;
+    this.sky.hemiLight.intensity *= Math.max(0.03, extLightScale);
+    this.scene.environmentIntensity = this.baseEnvIntensity * Math.max(0.03, extLightScale);
 
     const hangarHit =
       !insideInterior && !inSpaceView
@@ -3633,7 +3859,8 @@ export class CoruscantEngine {
       this.activeWeather === 'storm' || this.activeWeather === 'rain' || this.activeWeather === 'snow'
         ? 0.55
         : 0;
-    this.headlight.intensity = Math.max(nightFactor, stormHeadlight) * 5.2 * roadGlowMask;
+    this.headlight.intensity =
+      Math.max(nightFactor, stormHeadlight) * 5.2 * roadGlowMask * (1 - this.currentTintAttenuation * 0.75);
     this.headlight.visible = this.headlight.intensity > 0.03;
 
     const sinH = Math.sin(this.physics.heading);
@@ -3666,6 +3893,7 @@ export class CoruscantEngine {
       Boolean(hangarHit),
       this.physics.position,
       this.physics.heading,
+      this.sky.sunDir,
     );
     if (knockedPeds > 0) {
       this.quests.onPedestrianHit(knockedPeds);
@@ -3682,12 +3910,19 @@ export class CoruscantEngine {
 
     if (insideInterior) {
       this.interior.animate(elapsed);
-      const themeOpt = this.quests.getCabinThemeOptions().find((t) => t.id === this.quests.cabinTheme);
+      const themeOpts = this.quests.getCabinThemeOptions();
+      let themeHex = '#f59e0b';
+      for (let i = 0; i < themeOpts.length; i++) {
+        if (themeOpts[i].id === this.quests.cabinTheme) {
+          themeHex = themeOpts[i].hex;
+          break;
+        }
+      }
       this.interior.updateAtmosphere(
         this.interiorMode,
         this.sky.horizonColor,
         nightFactor,
-        themeOpt ? themeOpt.hex : '#f59e0b',
+        themeHex,
         this.sleepFade,
       );
     }
@@ -3695,7 +3930,7 @@ export class CoruscantEngine {
     const activePlanetCfg = getPlanetConfig(this.physics.activePlanetId);
     const orbitLandingSites: LandingSite[] = inOrbitMode
       ? getPlanetLandingSites(activePlanetCfg.id)
-      : [];
+      : EMPTY_LANDING_SITES;
 
     this.activeSpacePlanets = getActiveSpacePlanets(this.physics.spacePos, 24);
     this.space.update(
@@ -3914,13 +4149,7 @@ export class CoruscantEngine {
     // Companion inside RV mini-home autonomy
     const showRvCompanion = this.hasCompanion && !isWalking && !insideInterior && this.companionLocation === 'rv';
     if (showRvCompanion) {
-      const rvWaypoints: { x: number; z: number; heading: number; pose: CompanionPose; label: string }[] = [
-        { x: -0.18, z: 1.42, heading: Math.PI / 2, pose: 'walk', label: 'Готовит кофе в мини-доме' },
-        { x: 0.34, z: 1.52, heading: -Math.PI / 2, pose: 'sit', label: 'Смотрит телевизор' },
-        { x: 0.25, z: 2.55, heading: -Math.PI / 2, pose: 'walk', label: 'Любуется видом из окна' },
-        { x: 0.42, z: 3.65, heading: 0, pose: 'sit', label: 'Отдыхает на кровати' },
-      ];
-      const wp = rvWaypoints[this.rvCompTargetIdx % rvWaypoints.length];
+      const wp = RV_COMPANION_WAYPOINTS[this.rvCompTargetIdx % RV_COMPANION_WAYPOINTS.length];
       const dx = wp.x - this.rvCompLocalPos.x;
       const dz = wp.z - this.rvCompLocalPos.z;
       const dist = Math.hypot(dx, dz);
@@ -3944,7 +4173,7 @@ export class CoruscantEngine {
         this.rvCompActivity = wp.label;
         this.rvCompPauseTimer -= delta;
         if (this.rvCompPauseTimer <= 0) {
-          this.rvCompTargetIdx = (this.rvCompTargetIdx + 1) % rvWaypoints.length;
+          this.rvCompTargetIdx = (this.rvCompTargetIdx + 1) % RV_COMPANION_WAYPOINTS.length;
           this.rvCompPauseTimer = 4.5 + (this.rvCompTargetIdx % 3) * 1.6;
         }
       }
@@ -3992,6 +4221,7 @@ export class CoruscantEngine {
           rvSunroofOpen: this.rvSunroofOpen,
           isInRvCabin: this.isInRvCabin,
           rvPassengerActive: Boolean(pQuest && pQuest.phase === 'in_rv'),
+          customGlowHex: this.vehicleCustom.glowColor,
         },
       );
     }
@@ -4023,7 +4253,10 @@ export class CoruscantEngine {
     this.audioInput.elapsed = elapsed;
     this.audio.update(this.audioInput);
 
-    this.renderer.render(this.scene, this.camera);
+    const normSpeed = insideInterior || isWalking ? 0 : THREE.MathUtils.clamp(speedKmh / 240, 0, 1);
+    const boostFx = !insideInterior && !isWalking && boostActive ? 1 : 0;
+    this.postFx.update(normSpeed, boostFx, nightFactor, lightning, this.physics.spaceFactor);
+    this.postFx.render();
 
     if (elapsed - this.lastUiEmit >= 0.065) {
       this.lastUiEmit = elapsed;
@@ -4304,6 +4537,8 @@ export class CoruscantEngine {
         rvWindowTinted: this.rvWindowTinted,
         rvFridgeOpen: this.rvFridgeOpen,
         rvSunroofOpen: this.rvSunroofOpen,
+        rvCustomizing: this.rvCustomizing,
+        vehicleCustom: { ...this.vehicleCustom },
         companionLocation: this.companionLocation,
         companionRvActivity: this.companionLocation === 'rv' ? this.rvCompActivity : null,
         pedestriansHitCount: this.quests.pedestriansHitCount,
@@ -4408,32 +4643,48 @@ export class CoruscantEngine {
     const cz = Math.round(pos.z / 320);
     const centerDist = Math.hypot(pos.x - cx * 320, pos.z - cz * 320);
     const arms = getChunkRoadArms(cx, cz, this.world.getWorldSeed());
-    const dirs = [
-      { idx: 0, ok: arms.n, fx: 0, fz: -1, heading: 0 },
-      { idx: 1, ok: arms.e, fx: 1, fz: 0, heading: -Math.PI / 2 },
-      { idx: 2, ok: arms.s, fx: 0, fz: 1, heading: Math.PI },
-      { idx: 3, ok: arms.w, fx: -1, fz: 0, heading: Math.PI / 2 },
-    ];
     const interKey = `${cx},${cz}`;
     if (centerDist < 22 && this.autopilotLastIntersectionKey !== interKey) {
       this.autopilotLastIntersectionKey = interKey;
       const opposite = (this.autopilotDirIndex + 2) % 4;
-      const forwardOk = dirs[this.autopilotDirIndex].ok;
-      const turns = dirs.filter(
-        (d) => d.ok && d.idx !== opposite && d.idx !== this.autopilotDirIndex,
-      );
-      if (!forwardOk || (turns.length > 0 && Math.abs(cx * 7 + cz * 13) % 4 === 0)) {
-        const pick =
-          turns[Math.abs(cx + cz) % Math.max(1, turns.length)] ??
-          dirs.find((d) => d.ok) ??
-          dirs[0];
-        this.autopilotDirIndex = pick.idx;
+      const armOk = (idx: number) =>
+        idx === 0 ? arms.n : idx === 1 ? arms.e : idx === 2 ? arms.s : arms.w;
+      const forwardOk = armOk(this.autopilotDirIndex);
+      let turnCount = 0;
+      let firstTurnIdx = -1;
+      let fallbackOkIdx = 0;
+      for (let i = 0; i < 4; i++) {
+        if (!armOk(i)) continue;
+        fallbackOkIdx = i;
+        if (i !== opposite && i !== this.autopilotDirIndex) {
+          if (turnCount === 0) firstTurnIdx = i;
+          turnCount++;
+        }
+      }
+      if (!forwardOk || (turnCount > 0 && Math.abs(cx * 7 + cz * 13) % 4 === 0)) {
+        if (turnCount > 0) {
+          const targetPick = Math.abs(cx + cz) % turnCount;
+          let seen = 0;
+          let chosen = firstTurnIdx;
+          for (let i = 0; i < 4; i++) {
+            if (armOk(i) && i !== opposite && i !== this.autopilotDirIndex) {
+              if (seen === targetPick) {
+                chosen = i;
+                break;
+              }
+              seen++;
+            }
+          }
+          this.autopilotDirIndex = chosen;
+        } else {
+          this.autopilotDirIndex = fallbackOkIdx;
+        }
       }
     } else if (centerDist > 42) {
       this.autopilotLastIntersectionKey = '';
     }
 
-    const activeDir = dirs[this.autopilotDirIndex];
+    const activeDir = CRUISE_ROAD_DIRS[this.autopilotDirIndex];
     const rx = -activeDir.fz;
     const rz = activeDir.fx;
     const laneRefX = cx * 320 + rx * 8.5;
@@ -5002,6 +5253,7 @@ export class CoruscantEngine {
     canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
 
+    this.postFx.dispose();
     this.cockpit.dispose();
     this.walkerCompanion.dispose();
     this.interior.dispose();

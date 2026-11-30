@@ -177,61 +177,61 @@ interface CompanionPalette {
 function createCompanionPalette(maxAnisotropy: number): CompanionPalette {
   const faceHandle = acquireSharedFaceTexture(maxAnisotropy);
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xdcb39a,
-    roughness: 0.56,
-    metalness: 0.02,
+    color: 0xd9ae94,
+    roughness: 0.68,
+    metalness: 0.01,
   });
   const headFaceMat = new THREE.MeshStandardMaterial({
     map: faceHandle.texture,
-    roughness: 0.54,
-    metalness: 0.02,
+    roughness: 0.64,
+    metalness: 0.01,
   });
   // Layered ash-blonde / warm light-chestnut tones matching reference photo
   const hairMat = new THREE.MeshStandardMaterial({
     color: 0x8f6f4d,
-    roughness: 0.42,
-    metalness: 0.1,
+    roughness: 0.54,
+    metalness: 0.06,
   });
   const hairHighlightMat = new THREE.MeshStandardMaterial({
     color: 0xb99970,
-    roughness: 0.36,
-    metalness: 0.12,
+    roughness: 0.48,
+    metalness: 0.06,
   });
   const hairDeepMat = new THREE.MeshStandardMaterial({
     color: 0x6f5338,
-    roughness: 0.48,
-    metalness: 0.08,
+    roughness: 0.58,
+    metalness: 0.05,
   });
   // Tailored cream-beige jacket & soft dark-ribbed inner top
   const jacketMat = new THREE.MeshStandardMaterial({
-    color: 0xebe4d7,
-    roughness: 0.46,
-    metalness: 0.05,
+    color: 0xddd4c3,
+    roughness: 0.72,
+    metalness: 0.02,
   });
   const jacketTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd7cebe,
-    roughness: 0.42,
-    metalness: 0.08,
+    color: 0xc9beac,
+    roughness: 0.66,
+    metalness: 0.04,
   });
   const topMat = new THREE.MeshStandardMaterial({
     color: 0x13161f,
-    roughness: 0.72,
-    metalness: 0.05,
+    roughness: 0.78,
+    metalness: 0.03,
   });
   const skirtMat = new THREE.MeshStandardMaterial({
     color: 0x161926,
-    roughness: 0.6,
-    metalness: 0.1,
+    roughness: 0.68,
+    metalness: 0.06,
   });
   const bootMat = new THREE.MeshStandardMaterial({
     color: 0x10131d,
-    roughness: 0.24,
-    metalness: 0.28,
+    roughness: 0.32,
+    metalness: 0.22,
   });
   const jewelryMat = new THREE.MeshStandardMaterial({
-    color: 0xfde68a,
-    roughness: 0.18,
-    metalness: 0.9,
+    color: 0xeab308,
+    roughness: 0.32,
+    metalness: 0.75,
   });
 
   return {
@@ -574,8 +574,8 @@ export class BlondePassengerRig {
     this.headPivot.position.set(0, 0.482, -0.005);
     this.headPivot.rotation.x = -0.14;
 
-    this.headGearMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.25, metalness: 0.8 });
-    this.headGemMat = new THREE.MeshBasicMaterial({ color: 0xfde047, toneMapped: false });
+    this.headGearMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.4, metalness: 0.58 });
+    this.headGemMat = new THREE.MeshBasicMaterial({ color: 0xeab308, toneMapped: true });
     const pTiaraGeo = new THREE.TorusGeometry(0.098, 0.011, 8, 20, Math.PI * 1.15);
     const pGemGeo = new THREE.OctahedronGeometry(0.019, 0);
     const pTiara = new THREE.Mesh(pTiaraGeo, this.headGearMat);
@@ -974,8 +974,8 @@ export class BlondeWalkerRig {
     this.headPivot = buildHeadAndHair(p);
     this.headPivot.position.set(0, 0.482, -0.005);
 
-    this.headGearMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.25, metalness: 0.8 });
-    this.headGemMat = new THREE.MeshBasicMaterial({ color: 0xfde047, toneMapped: false });
+    this.headGearMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.4, metalness: 0.58 });
+    this.headGemMat = new THREE.MeshBasicMaterial({ color: 0xeab308, toneMapped: true });
     const wTiaraGeo = new THREE.TorusGeometry(0.098, 0.012, 8, 22, Math.PI * 1.15);
     const wGemGeo = new THREE.OctahedronGeometry(0.021, 0);
     const wTiara = new THREE.Mesh(wTiaraGeo, this.headGearMat);

@@ -4,6 +4,48 @@ import type { VehicleFlightState, WeatherMode } from '../types/simulation';
 export interface FacadeTextureSet {
   map: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
+}
+
+function buildNormalTextureFromHeight(
+  height: Float32Array,
+  w: number,
+  h: number,
+  strength: number,
+  maxAnisotropy: number,
+): THREE.DataTexture {
+  const data = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const ym1 = (y - 1 + h) % h;
+    const yp1 = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm1 = (x - 1 + w) % w;
+      const xp1 = (x + 1) % w;
+      const hL = height[y * w + xm1];
+      const hR = height[y * w + xp1];
+      const hD = height[ym1 * w + x];
+      const hU = height[yp1 * w + x];
+      const dx = (hL - hR) * strength;
+      const dy = (hD - hU) * strength;
+      const dz = 1.0;
+      const invLen = 1.0 / Math.hypot(dx, dy, dz);
+      const idx = (y * w + x) * 4;
+      data[idx] = Math.round((dx * invLen * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function seededRand(seed: number): () => number {
@@ -19,32 +61,38 @@ export function createCoruscantFacadeTextures(maxAnisotropy: number): FacadeText
   const styles = [
     {
       seed: 101,
-      baseTop: '#1c222e',
-      baseBottom: '#0e131b',
-      ribColor: '#2a3342',
-      windowColors: ['#ffcf70', '#ffa940', '#ffe8b3', '#7dd3fc'],
-      slitStyle: 'terraced' as const,
+      name: 'Modern Brick & Glass',
+      brickColorA: '#7c3a2d',
+      brickColorB: '#5c281e',
+      mortarColor: '#2d2420',
+      windowTrim: '#1e293b',
+      windowGlass: ['#93c5fd', '#38bdf8', '#bae6fd', '#fef08a', '#e2e8f0'],
+      ribStyle: 'brick' as const,
     },
     {
       seed: 202,
-      baseTop: '#131b26',
-      baseBottom: '#090d14',
-      ribColor: '#1f2b3d',
-      windowColors: ['#38bdf8', '#7dd3fc', '#e0f2fe', '#fbbf24'],
-      slitStyle: 'vertical' as const,
+      name: 'Industrial Stone & Steel',
+      brickColorA: '#3b4252',
+      brickColorB: '#282d38',
+      mortarColor: '#161922',
+      windowTrim: '#0f172a',
+      windowGlass: ['#38bdf8', '#7dd3fc', '#ffffff', '#fbbf24', '#c084fc'],
+      ribStyle: 'stone' as const,
     },
     {
       seed: 303,
-      baseTop: '#241f1c',
-      baseBottom: '#110f0e',
-      ribColor: '#362e29',
-      windowColors: ['#fb923c', '#fdba74', '#fef08a', '#38bdf8'],
-      slitStyle: 'industrial' as const,
+      name: 'Classic Terraced Masonry',
+      brickColorA: '#8c6239',
+      brickColorB: '#6b4725',
+      mortarColor: '#3a2717',
+      windowTrim: '#2c1e12',
+      windowGlass: ['#fde68a', '#f59e0b', '#fb923c', '#93c5fd', '#ffffff'],
+      ribStyle: 'classic' as const,
     },
   ];
 
   return styles.map((style) => {
-    const w = 512;
+    const w = 1024;
     const h = 1024;
     const rand = seededRand(style.seed);
 
@@ -58,89 +106,188 @@ export function createCoruscantFacadeTextures(maxAnisotropy: number): FacadeText
     emissiveCanvas.height = h;
     const ectx = emissiveCanvas.getContext('2d')!;
 
-    const grad = actx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, style.baseTop);
-    grad.addColorStop(1, style.baseBottom);
-    actx.fillStyle = grad;
+    // 1. Realistic Mortar & Brick Background
+    actx.fillStyle = style.mortarColor;
     actx.fillRect(0, 0, w, h);
 
     ectx.fillStyle = '#000000';
     ectx.fillRect(0, 0, w, h);
 
-    for (let y = 0; y < h; y += 32) {
-      actx.fillStyle = 'rgba(255,255,255,0.035)';
-      actx.fillRect(0, y, w, 2);
-      actx.fillStyle = 'rgba(0,0,0,0.28)';
-      actx.fillRect(0, y + 2, w, 2);
+    const brickRows = 36;
+    const brickCols = 16;
+    const rowH = h / brickRows;
+    const colW = w / brickCols;
+
+    for (let r = 0; r < brickRows; r++) {
+      const rowOffset = (r % 2 === 0) ? 0 : colW * 0.5;
+      for (let c = -1; c <= brickCols; c++) {
+        const bx = c * colW + rowOffset;
+        const by = r * rowH;
+        const bw = colW - 4;
+        const bh = rowH - 4;
+
+        const shadeVar = rand();
+        actx.fillStyle = shadeVar > 0.5 ? style.brickColorA : style.brickColorB;
+        actx.fillRect(bx + 2, by + 2, bw, bh);
+
+        // Subtle brick texture noise grain
+        for (let b = 0; b < 6; b++) {
+          const nx = bx + 4 + rand() * (bw - 8);
+          const ny = by + 4 + rand() * (bh - 8);
+          actx.fillStyle = rand() > 0.5 ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.08)';
+          actx.fillRect(nx, ny, 3, 2);
+        }
+      }
     }
 
-    const ribCount = style.slitStyle === 'vertical' ? 8 : 6;
-    const ribSpacing = w / ribCount;
-    for (let i = 0; i < ribCount; i++) {
-      const rx = i * ribSpacing;
-      actx.fillStyle = style.ribColor;
-      actx.fillRect(rx, 0, 10, h);
-      actx.fillStyle = 'rgba(0,0,0,0.35)';
-      actx.fillRect(rx + 10, 0, 4, h);
+    // 2. Vertical architectural concrete pilasters / piers (like reference HighRiseResidential0101)
+    const pierCount = 4;
+    const pierWidth = 44;
+    for (let p = 0; p < pierCount; p++) {
+      const px = (p + 0.5) * (w / pierCount) - pierWidth * 0.5;
+      const pierGrad = actx.createLinearGradient(px, 0, px + pierWidth, 0);
+      pierGrad.addColorStop(0, '#2d333b');
+      pierGrad.addColorStop(0.5, '#48525e');
+      pierGrad.addColorStop(1, '#21262d');
+      actx.fillStyle = pierGrad;
+      actx.fillRect(px, 0, pierWidth, h);
+
+      // Pier shadow edges
+      actx.fillStyle = 'rgba(0,0,0,0.45)';
+      actx.fillRect(px, 0, 4, h);
+      actx.fillStyle = 'rgba(255,255,255,0.08)';
+      actx.fillRect(px + pierWidth - 4, 0, 4, h);
     }
 
-    const rows = 64;
-    const cols = 32;
-    const cellW = w / cols;
-    const cellH = h / rows;
+    // 3. Multi-pane Windows with Balcony Rails, Frames & Interior Room Lighting
+    const winRows = 18;
+    const winCols = 12;
+    const winCellW = w / winCols;
+    const winCellH = h / winRows;
 
-    for (let r = 1; r < rows - 1; r++) {
-      const bandActive =
-        style.slitStyle === 'terraced'
-          ? r % 3 !== 0 && rand() > 0.15
-          : style.slitStyle === 'industrial'
-            ? r % 4 === 1 || r % 4 === 2
-            : rand() > 0.2;
+    for (let wr = 1; wr < winRows - 1; wr++) {
+      for (let wc = 0; wc < winCols; wc++) {
+        // Skip windows overlapping vertical piers
+        const cx = (wc + 0.5) * winCellW;
+        let isPierOverlap = false;
+        for (let p = 0; p < pierCount; p++) {
+          const px = (p + 0.5) * (w / pierCount) - pierWidth * 0.5;
+          if (cx > px - 10 && cx < px + pierWidth + 10) {
+            isPierOverlap = true;
+            break;
+          }
+        }
+        if (isPierOverlap) continue;
 
-      if (!bandActive) continue;
+        const wx = wc * winCellW + 10;
+        const wy = wr * winCellH + 12;
+        const ww = winCellW - 20;
+        const wh = winCellH - 22;
 
-      const rowTint = style.windowColors[Math.floor(rand() * style.windowColors.length)];
+        const isLit = rand() > 0.32;
+        const glassColor = style.windowGlass[Math.floor(rand() * style.windowGlass.length)];
 
-      for (let c = 0; c < cols; c++) {
-        if (c % Math.floor(cols / ribCount) === 0) continue;
+        // Outer window frame / casing
+        actx.fillStyle = style.windowTrim;
+        actx.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
 
-        const lit = rand() > 0.38;
-        const wx = c * cellW + 2;
-        const wy = r * cellH + 3;
-        const ww = cellW - 4;
-        const wh = style.slitStyle === 'vertical' ? cellH - 3 : cellH - 6;
-
-        if (!lit) {
-          actx.fillStyle = '#070a10';
+        if (!isLit) {
+          actx.fillStyle = '#080c14';
           actx.fillRect(wx, wy, ww, wh);
+
+          // Dark glass reflection sheen
+          actx.fillStyle = 'rgba(255,255,255,0.06)';
+          actx.fillRect(wx, wy, ww * 0.5, wh);
           continue;
         }
 
-        const brightness = 0.45 + rand() * 0.55;
-        const color =
-          rand() > 0.85
-            ? style.windowColors[Math.floor(rand() * style.windowColors.length)]
-            : rowTint;
-
-        actx.fillStyle = color;
-        actx.globalAlpha = 0.35 + brightness * 0.4;
+        // Lit interior glass pane
+        const bright = 0.6 + rand() * 0.4;
+        actx.fillStyle = glassColor;
+        actx.globalAlpha = 0.55;
         actx.fillRect(wx, wy, ww, wh);
         actx.globalAlpha = 1;
 
-        ectx.fillStyle = color;
-        ectx.globalAlpha = brightness;
+        // Interior room furniture / office desk silhouettes
+        if (rand() > 0.4) {
+          actx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+          actx.fillRect(wx + 4, wy + wh * 0.65, ww - 8, wh * 0.3);
+        }
+
+        // Emissive map for night glowing windows
+        ectx.fillStyle = glassColor;
+        ectx.globalAlpha = bright;
         ectx.fillRect(wx, wy, ww, wh);
         ectx.globalAlpha = 1;
-      }
 
-      if (r % 16 === 0 && rand() > 0.35) {
-        const bandColor = style.windowColors[Math.floor(rand() * style.windowColors.length)];
-        ectx.fillStyle = bandColor;
-        ectx.globalAlpha = 0.85;
-        ectx.fillRect(0, r * cellH, w, 3);
-        ectx.globalAlpha = 1;
+        // Window mullions (3-pane vertical division like reference)
+        actx.fillStyle = style.windowTrim;
+        actx.fillRect(wx + ww * 0.33, wy, 3, wh);
+        actx.fillRect(wx + ww * 0.66, wy, 3, wh);
+        actx.fillRect(wx, wy + wh * 0.72, ww, 3);
+
+        // Balcony railing bar at bottom of window
+        actx.fillStyle = '#64748b';
+        actx.fillRect(wx - 4, wy + wh - 4, ww + 8, 4);
       }
     }
+
+    const nw = 256;
+    const nh = 256;
+    const nHeight = new Float32Array(nw * nh);
+    const nRand = seededRand(style.seed + 555);
+    const scaleX = nw / w;
+    const scaleY = nh / h;
+
+    // Mortar base + brick elevation + vertical pilasters + recessed windows
+    for (let y = 0; y < nh; y++) {
+      const r = Math.floor((y / nh) * brickRows);
+      const rowPhase = ((y / nh) * brickRows) % 1;
+      const isMortarH = rowPhase < 0.14;
+      const rowOffset = r % 2 === 0 ? 0 : 0.5;
+      for (let x = 0; x < nw; x++) {
+        const colPhase = ((x / nw) * brickCols + rowOffset) % 1;
+        const isMortarV = colPhase < 0.08;
+        let hv = isMortarH || isMortarV ? 0.28 : 0.62 + (nRand() - 0.5) * 0.09;
+
+        const origX = x / scaleX;
+        const origY = y / scaleY;
+        for (let p = 0; p < pierCount; p++) {
+          const px = (p + 0.5) * (w / pierCount) - pierWidth * 0.5;
+          if (origX >= px && origX <= px + pierWidth) {
+            hv = 0.92;
+            break;
+          }
+        }
+
+        const wr = Math.floor(origY / winCellH);
+        const wc = Math.floor(origX / winCellW);
+        if (wr >= 1 && wr < winRows - 1) {
+          const cx = (wc + 0.5) * winCellW;
+          let pierOverlap = false;
+          for (let p = 0; p < pierCount; p++) {
+            const px = (p + 0.5) * (w / pierCount) - pierWidth * 0.5;
+            if (cx > px - 10 && cx < px + pierWidth + 10) {
+              pierOverlap = true;
+              break;
+            }
+          }
+          if (!pierOverlap) {
+            const wx = wc * winCellW + 10;
+            const wy = wr * winCellH + 12;
+            const ww = winCellW - 20;
+            const wh = winCellH - 22;
+            if (origX >= wx - 3 && origX <= wx + ww + 3 && origY >= wy - 3 && origY <= wy + wh + 3) {
+              const insideGlass = origX >= wx && origX <= wx + ww && origY >= wy && origY <= wy + wh;
+              hv = insideGlass ? 0.12 : 0.78;
+            }
+          }
+        }
+        nHeight[y * nw + x] = hv;
+      }
+    }
+
+    const normalMap = buildNormalTextureFromHeight(nHeight, nw, nh, 2.2, maxAnisotropy);
 
     const map = new THREE.CanvasTexture(albedoCanvas);
     map.colorSpace = THREE.SRGBColorSpace;
@@ -154,7 +301,7 @@ export function createCoruscantFacadeTextures(maxAnisotropy: number): FacadeText
     emissiveMap.wrapT = THREE.RepeatWrapping;
     emissiveMap.anisotropy = maxAnisotropy;
 
-    return { map, emissiveMap };
+    return { map, emissiveMap, normalMap };
   });
 }
 
@@ -162,6 +309,7 @@ export function createRoadTextures(maxAnisotropy: number): {
   map: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
 } {
   const w = 512;
   const h = 512;
@@ -260,7 +408,28 @@ export function createRoadTextures(maxAnisotropy: number): {
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.anisotropy = maxAnisotropy;
 
-  return { map, emissiveMap, roughnessMap };
+  // Road micro-asphalt + expansion joints + subtle wheel track depressions
+  const rnw = 256;
+  const rnh = 256;
+  const rHeight = new Float32Array(rnw * rnh);
+  const rnRand = seededRand(888);
+  for (let y = 0; y < rnh; y++) {
+    const seam = y % 64 < 2 ? -0.35 : 0;
+    for (let x = 0; x < rnw; x++) {
+      const u = x / rnw;
+      let track = 0;
+      for (let t = 0; t < trackPositions.length; t++) {
+        const d = Math.abs(u - trackPositions[t]);
+        if (d < 0.06) {
+          track -= (1 - d / 0.06) * 0.14;
+        }
+      }
+      rHeight[y * rnw + x] = 0.5 + (rnRand() - 0.5) * 0.18 + seam + track;
+    }
+  }
+  const normalMap = buildNormalTextureFromHeight(rHeight, rnw, rnh, 1.85, maxAnisotropy);
+
+  return { map, emissiveMap, roughnessMap, normalMap };
 }
 
 export function createCloudTexture(): THREE.CanvasTexture {
@@ -640,41 +809,42 @@ export function createFieldGroundTexture(maxAnisotropy: number): THREE.CanvasTex
   const ctx = canvas.getContext('2d')!;
   const rand = seededRand(7741);
 
-  ctx.fillStyle = '#c8d6b8';
+  ctx.fillStyle = '#9ab47a';
   ctx.fillRect(0, 0, size, size);
 
   // Broad organic field & meadow bands
   for (let i = 0; i < 18; i++) {
     const y = (i / 18) * size;
     const h = size / 18 + 6;
-    const tone = i % 2 === 0 ? 'rgba(190, 212, 162, 0.34)' : 'rgba(155, 178, 128, 0.28)';
+    const tone = i % 2 === 0 ? 'rgba(154, 182, 118, 0.34)' : 'rgba(116, 146, 88, 0.3)';
     ctx.fillStyle = tone;
     ctx.fillRect(0, y, size, h);
   }
 
   // Organic grass / wildflower / earth patches
-  for (let i = 0; i < 1400; i++) {
+  for (let i = 0; i < 1600; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 3 + rand() * 14;
+    const r = 3 + rand() * 13;
     const shade = rand();
     ctx.fillStyle =
-      shade > 0.72
-        ? 'rgba(235, 224, 172, 0.22)'
-        : shade > 0.35
-          ? 'rgba(130, 168, 92, 0.24)'
-          : 'rgba(98, 132, 72, 0.22)';
+      shade > 0.76
+        ? 'rgba(202, 198, 134, 0.22)'
+        : shade > 0.36
+          ? 'rgba(98, 138, 66, 0.28)'
+          : 'rgba(68, 98, 48, 0.26)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Fine blades / texture grain
-  for (let i = 0; i < 3200; i++) {
+  // Fine grass blades & soil grain
+  for (let i = 0; i < 4200; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.14)' : 'rgba(40,56,28,0.18)';
-    ctx.fillRect(x, y, 2, 5);
+    const light = rand() > 0.58;
+    ctx.fillStyle = light ? 'rgba(220,235,190,0.16)' : 'rgba(32,48,22,0.26)';
+    ctx.fillRect(x, y, 2, 5 + rand() * 3);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -684,6 +854,103 @@ export function createFieldGroundTexture(maxAnisotropy: number): THREE.CanvasTex
   tex.repeat.set(6, 6);
   tex.anisotropy = maxAnisotropy;
   return tex;
+}
+
+export function createFieldNormalTexture(maxAnisotropy: number): THREE.DataTexture {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const rand = seededRand(7742);
+  for (let y = 0; y < size; y++) {
+    const furrow = Math.sin((y / size) * Math.PI * 18) * 0.12;
+    for (let x = 0; x < size; x++) {
+      const mound = Math.sin((x / size) * Math.PI * 8 + (y / size) * Math.PI * 6) * 0.08;
+      height[y * size + x] = 0.5 + furrow + mound + (rand() - 0.5) * 0.22;
+    }
+  }
+  const normalMap = buildNormalTextureFromHeight(height, size, size, 1.5, maxAnisotropy);
+  normalMap.repeat.set(6, 6);
+  return normalMap;
+}
+
+export function createCarbonWeaveTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0c1017';
+  ctx.fillRect(0, 0, size, size);
+
+  const cell = 8;
+  for (let y = 0; y < size; y += cell) {
+    for (let x = 0; x < size; x += cell) {
+      const idx = ((x / cell) + (y / cell)) % 4;
+      ctx.fillStyle = idx < 2 ? '#1b2434' : '#0f1520';
+      ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      ctx.fillStyle = idx === 0 ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.22)';
+      ctx.fillRect(x + 1, y + 1, cell - 2, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 10);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createWoodFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(4419);
+
+  ctx.fillStyle = '#5b3c27';
+  ctx.fillRect(0, 0, size, size);
+
+  const planks = 8;
+  const plankW = size / planks;
+  for (let p = 0; p < planks; p++) {
+    const px = p * plankW;
+    const toneShift = Math.round((rand() - 0.5) * 18);
+    ctx.fillStyle = `rgb(${91 + toneShift}, ${60 + Math.round(toneShift * 0.7)}, ${39 + Math.round(toneShift * 0.5)})`;
+    ctx.fillRect(px, 0, plankW - 2, size);
+
+    for (let g = 0; g < 36; g++) {
+      const gx = px + 3 + rand() * (plankW - 8);
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(32, 18, 10, 0.18)' : 'rgba(146, 104, 72, 0.14)';
+      ctx.fillRect(gx, 0, 1 + rand() * 2.2, size);
+    }
+
+    const jointY = Math.round(((p * 173 + 90) % size));
+    ctx.fillStyle = 'rgba(20, 11, 6, 0.65)';
+    ctx.fillRect(px, jointY, plankW, 2);
+    ctx.fillRect(px + plankW - 2, 0, 2, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 4);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createCarPaintFlakeNormalTexture(maxAnisotropy: number): THREE.DataTexture {
+  const size = 128;
+  const height = new Float32Array(size * size);
+  const rand = seededRand(9023);
+  for (let i = 0; i < size * size; i++) {
+    height[i] = 0.5 + (rand() - 0.5) * 0.12;
+  }
+  const normalMap = buildNormalTextureFromHeight(height, size, size, 0.85, maxAnisotropy);
+  normalMap.repeat.set(18, 18);
+  return normalMap;
 }
 
 export class MovieScreenDisplay {

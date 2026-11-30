@@ -1,12 +1,20 @@
 import * as THREE from 'three';
 import { BlondePassengerRig, BlondeWalkerRig } from './companion';
-import { DashboardDisplay, MovieScreenDisplay } from './textures';
+import {
+  createCarbonWeaveTexture,
+  createCarPaintFlakeNormalTexture,
+  createWoodFloorTexture,
+  DashboardDisplay,
+  MovieScreenDisplay,
+} from './textures';
 import type {
   CabinThemeId,
   RpgEquipMap,
   RvStationKind,
+  VehicleCustomization,
   VehicleFlightState,
   VehicleTypeId,
+  VehicleWheelStyle,
   WeatherMode,
 } from '../types/simulation';
 
@@ -256,6 +264,7 @@ export interface CockpitCabinOptions {
   rvSunroofOpen?: boolean;
   isInRvCabin?: boolean;
   rvPassengerActive?: boolean;
+  customGlowHex?: string | null;
 }
 
 interface ShowerDropMeta {
@@ -268,6 +277,7 @@ interface ShowerDropMeta {
 const _domeLightTint = new THREE.Color(0xfffbeb);
 const _tvLightTint = new THREE.Color(0x7dd3fc);
 const _rvWarmTint = new THREE.Color(0xfff4d6);
+const _fridgeGlowTint = new THREE.Color(0x38bdf8);
 
 export class CockpitRig {
   public readonly group = new THREE.Group();
@@ -278,11 +288,21 @@ export class CockpitRig {
   private display: DashboardDisplay;
   private movieDisplay: MovieScreenDisplay;
   private accentMaterials: THREE.MeshStandardMaterial[] = [];
+  private interiorAccentMaterials: THREE.MeshStandardMaterial[] = [];
   private accentColorRoad = new THREE.Color('#f59e0b');
   private accentColorAir = new THREE.Color('#38bdf8');
   private accentColorSpace = new THREE.Color('#a78bfa');
   private accentColorCustom = new THREE.Color('#f59e0b');
   private currentAccent = new THREE.Color('#f59e0b');
+  private hullPaintMat!: THREE.MeshPhysicalMaterial;
+  private wheelRimMat!: THREE.MeshStandardMaterial;
+  private wheelTireMat!: THREE.MeshStandardMaterial;
+  private headlightMat!: THREE.MeshBasicMaterial;
+  private browLightMat!: THREE.MeshStandardMaterial;
+  private underglowGroup = new THREE.Group();
+  private spoilerGroup = new THREE.Group();
+  private roofRackGroup = new THREE.Group();
+  private stripeGroup = new THREE.Group();
   private windshieldRainMat: THREE.ShaderMaterial;
   private rainGlass: THREE.Mesh;
   private leftDoorRainGlass!: THREE.Mesh;
@@ -298,17 +318,24 @@ export class CockpitRig {
   private cabinGlassMat!: THREE.MeshStandardMaterial;
   private rvGlassMat!: THREE.MeshStandardMaterial;
   private glassClearColor = new THREE.Color('#dbeafe');
-  private glassTintColor = new THREE.Color('#04070d');
+  private glassTintColor = new THREE.Color('#020408');
   private leftDoorWindowMesh!: THREE.Mesh;
   private rightDoorWindowMesh!: THREE.Mesh;
   private seatBackPivots: THREE.Group[] = [];
   private movieMonitorPivot = new THREE.Group();
-  private wheelPivots: { pivot: THREE.Group; core: THREE.Mesh; ring: THREE.Mesh; side: number }[] = [];
+  private wheelPivots: {
+    pivot: THREE.Group;
+    core: THREE.Group;
+    ring: THREE.Mesh;
+    side: number;
+    styleGroups: Record<VehicleWheelStyle, THREE.Group>;
+  }[] = [];
 
   // RV Mini-Home interactive fixtures
   private rvCabinLight!: THREE.PointLight;
   private rvCeilingGlow = 0;
   private rvTvGlow = 0;
+  private rvFridgeGlow = 0;
   private rvCeilingLampMat!: THREE.MeshStandardMaterial;
   private rvTvScreenMesh!: THREE.Mesh;
   private rvCoffeeCupsGroup = new THREE.Group();
@@ -331,20 +358,44 @@ export class CockpitRig {
     this.rvCompanion = new BlondeWalkerRig(maxAnisotropy);
     this.disposables.push(this.display, this.movieDisplay, this.companion, this.rvCompanion);
 
+    const carbonTex = createCarbonWeaveTexture(maxAnisotropy);
+    const paintFlakeTex = createCarPaintFlakeNormalTexture(maxAnisotropy);
+
     const carbonMat = new THREE.MeshStandardMaterial({
-      color: 0x0e131b,
-      roughness: 0.72,
+      color: 0xffffff,
+      map: carbonTex,
+      roughness: 0.56,
       metalness: 0.24,
+      envMapIntensity: 0.55,
     });
     const titaniumMat = new THREE.MeshStandardMaterial({
       color: 0x475569,
-      roughness: 0.22,
-      metalness: 0.9,
+      roughness: 0.28,
+      metalness: 0.84,
+      envMapIntensity: 0.72,
     });
-    const hullPaintMat = new THREE.MeshStandardMaterial({
+    this.hullPaintMat = new THREE.MeshPhysicalMaterial({
       color: 0x161f2e,
-      roughness: 0.16,
-      metalness: 0.86,
+      roughness: 0.2,
+      metalness: 0.82,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.14,
+      normalMap: paintFlakeTex,
+      normalScale: new THREE.Vector2(0.16, 0.16),
+      envMapIntensity: 0.72,
+    });
+    const hullPaintMat = this.hullPaintMat;
+    this.wheelRimMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.26,
+      metalness: 0.84,
+      envMapIntensity: 0.72,
+    });
+    this.wheelTireMat = new THREE.MeshStandardMaterial({
+      color: 0x0b0e14,
+      roughness: 0.84,
+      metalness: 0.08,
+      envMapIntensity: 0.35,
     });
     const leatherGripMat = new THREE.MeshStandardMaterial({
       color: 0x0a0d14,
@@ -392,9 +443,17 @@ export class CockpitRig {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const headlightMat = new THREE.MeshBasicMaterial({
+    this.headlightMat = new THREE.MeshBasicMaterial({
       color: 0xe0f2fe,
       toneMapped: false,
+    });
+    const headlightMat = this.headlightMat;
+    this.browLightMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0xe0f2fe,
+      emissiveIntensity: 0.72,
+      roughness: 0.25,
+      metalness: 0.15,
     });
     const taillightMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
@@ -404,16 +463,28 @@ export class CockpitRig {
     const accentMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.55,
-      roughness: 0.24,
-      metalness: 0.28,
+      emissiveIntensity: 0.78,
+      roughness: 0.26,
+      metalness: 0.26,
+    });
+    const interiorAccentMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.62,
+      roughness: 0.28,
+      metalness: 0.24,
     });
     this.accentMaterials.push(accentMat);
+    this.interiorAccentMaterials.push(interiorAccentMat);
 
     this.disposables.push(
+      carbonTex,
+      paintFlakeTex,
       carbonMat,
       titaniumMat,
       hullPaintMat,
+      this.wheelRimMat,
+      this.wheelTireMat,
       leatherGripMat,
       seatLeatherMat,
       seatBolsterMat,
@@ -422,8 +493,10 @@ export class CockpitRig {
       this.rvGlassMat,
       holoGlassMat,
       headlightMat,
+      this.browLightMat,
       taillightMat,
       accentMat,
+      interiorAccentMat,
     );
 
     // 1. Futuristic Sculpted Airspeeder Hood & Twin Energy Strakes
@@ -493,7 +566,7 @@ export class CockpitRig {
     this.disposables.push(trimGeo);
 
     const ledGeo = new THREE.BoxGeometry(1.68, 0.01, 0.016);
-    const ledMesh = new THREE.Mesh(ledGeo, accentMat);
+    const ledMesh = new THREE.Mesh(ledGeo, interiorAccentMat);
     ledMesh.position.set(0, 0.81, -0.405);
     this.group.add(ledMesh);
     this.disposables.push(ledGeo);
@@ -554,13 +627,13 @@ export class CockpitRig {
 
     const consoleGlowGeo = new THREE.BoxGeometry(0.012, 0.012, 0.74);
     for (const side of [-1, 1]) {
-      const strip = new THREE.Mesh(consoleGlowGeo, accentMat);
+      const strip = new THREE.Mesh(consoleGlowGeo, interiorAccentMat);
       strip.position.set(side * 0.105, 0.49, -0.34);
       this.group.add(strip);
     }
 
     const prismGeo = new THREE.OctahedronGeometry(0.028, 0);
-    this.drivePrism = new THREE.Mesh(prismGeo, accentMat);
+    this.drivePrism = new THREE.Mesh(prismGeo, interiorAccentMat);
     this.drivePrism.position.set(0, 0.575, -0.26);
     this.group.add(this.drivePrism);
 
@@ -604,7 +677,7 @@ export class CockpitRig {
     this.steeringWheelGroup.add(hubMesh);
 
     const hubCoreGeo = new THREE.BoxGeometry(0.056, 0.012, 0.012);
-    const hubCore = new THREE.Mesh(hubCoreGeo, accentMat);
+    const hubCore = new THREE.Mesh(hubCoreGeo, interiorAccentMat);
     hubCore.position.z = 0.028;
     this.steeringWheelGroup.add(hubCore);
 
@@ -656,7 +729,7 @@ export class CockpitRig {
         b2.rotation.y = side * -0.22;
         backPivot.add(b2);
 
-        const sAccent = new THREE.Mesh(seatAccentGeo, accentMat);
+        const sAccent = new THREE.Mesh(seatAccentGeo, interiorAccentMat);
         sAccent.position.set(side * 0.195, 0.4, -0.07);
         backPivot.add(sAccent);
       }
@@ -714,7 +787,7 @@ export class CockpitRig {
     roofSpine.position.set(0, 1.528, 0.18);
 
     const spineLedGeo = new THREE.BoxGeometry(0.018, 0.012, 0.56);
-    const spineLed = new THREE.Mesh(spineLedGeo, accentMat);
+    const spineLed = new THREE.Mesh(spineLedGeo, interiorAccentMat);
     spineLed.position.set(0, 1.502, 0.18);
 
     // Sealed door sills, lower doors, and armrests
@@ -737,7 +810,7 @@ export class CockpitRig {
       armrest.position.set(side * 0.84, 0.56, 0.02);
       this.group.add(armrest);
 
-      const doorGlow = new THREE.Mesh(doorGlowGeo, accentMat);
+      const doorGlow = new THREE.Mesh(doorGlowGeo, interiorAccentMat);
       doorGlow.position.set(side * 0.845, 0.67, -0.05);
       this.group.add(doorGlow);
     }
@@ -853,9 +926,9 @@ export class CockpitRig {
     browVisorMesh.position.set(0, 1.545, -0.16);
     this.group.add(browVisorMesh);
 
-    // Overcab aero brow lightbar
-    const browLightGeo = new THREE.BoxGeometry(1.64, 0.028, 0.04);
-    const browLight = new THREE.Mesh(browLightGeo, headlightMat);
+    // Overcab aero brow lightbar (calibrated to avoid daylight bloom blowout)
+    const browLightGeo = new THREE.BoxGeometry(1.64, 0.024, 0.036);
+    const browLight = new THREE.Mesh(browLightGeo, this.browLightMat);
     browLight.position.set(0, 1.545, -0.275);
     this.group.add(browLight);
 
@@ -1049,13 +1122,24 @@ export class CockpitRig {
     taillightBar.position.set(0, 0.72, 4.92);
     this.group.add(taillightBar);
 
-    // 4 Shrouded Repulsor-Turbine Wheels (Front & Rear Motorhome Axle)
+    // 4 Modular Repulsor-Turbine Wheels (4 switchable rim/spoke styles)
     const podShroudGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.26, 24);
     podShroudGeo.rotateZ(Math.PI / 2);
-    const podCoreGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.27, 18);
+    const podCoreGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.27, 18);
     podCoreGeo.rotateZ(Math.PI / 2);
-    const podGlowRingGeo = new THREE.TorusGeometry(0.25, 0.018, 8, 24);
+    const podHubGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.29, 14);
+    podHubGeo.rotateZ(Math.PI / 2);
+    const podGlowRingGeo = new THREE.TorusGeometry(0.255, 0.015, 8, 24);
     podGlowRingGeo.rotateY(Math.PI / 2);
+
+    const turbineBladeGeo = new THREE.BoxGeometry(0.028, 0.22, 0.05);
+    const sportSpokeGeo = new THREE.BoxGeometry(0.025, 0.23, 0.032);
+    const aeroDiscGeo = new THREE.CylinderGeometry(0.235, 0.235, 0.28, 24);
+    aeroDiscGeo.rotateZ(Math.PI / 2);
+    const aeroSlotGeo = new THREE.BoxGeometry(0.022, 0.055, 0.09);
+    const offroadTreadGeo = new THREE.CylinderGeometry(0.41, 0.41, 0.29, 16);
+    offroadTreadGeo.rotateZ(Math.PI / 2);
+    const offroadLugGeo = new THREE.BoxGeometry(0.035, 0.23, 0.065);
 
     const podCoords: [number, number, number][] = [
       [-1.08, 0.36, -1.5],
@@ -1068,19 +1152,150 @@ export class CockpitRig {
       const pivot = new THREE.Group();
       pivot.position.set(wx, wy, wz);
 
-      const shroud = new THREE.Mesh(podShroudGeo, carbonMat);
+      const shroud = new THREE.Mesh(podShroudGeo, this.wheelTireMat);
       pivot.add(shroud);
 
-      const core = new THREE.Mesh(podCoreGeo, titaniumMat);
+      const core = new THREE.Group();
+      const baseDrum = new THREE.Mesh(podCoreGeo, carbonMat);
+      core.add(baseDrum);
+      const hub = new THREE.Mesh(podHubGeo, this.wheelRimMat);
+      core.add(hub);
+
+      const turbineGrp = new THREE.Group();
+      for (let b = 0; b < 6; b++) {
+        const ang = (b / 6) * Math.PI * 2;
+        const blade = new THREE.Mesh(turbineBladeGeo, this.wheelRimMat);
+        blade.position.set(side * 0.132, Math.cos(ang) * 0.13, Math.sin(ang) * 0.13);
+        blade.rotation.set(ang + 0.35, 0, 0);
+        turbineGrp.add(blade);
+      }
+
+      const sportGrp = new THREE.Group();
+      sportGrp.visible = false;
+      for (let s = 0; s < 5; s++) {
+        const ang = (s / 5) * Math.PI * 2;
+        for (const spread of [-0.14, 0.14]) {
+          const sp = new THREE.Mesh(sportSpokeGeo, this.wheelRimMat);
+          const a = ang + spread;
+          sp.position.set(side * 0.134, Math.cos(a) * 0.125, Math.sin(a) * 0.125);
+          sp.rotation.set(a, 0, 0);
+          sportGrp.add(sp);
+        }
+      }
+
+      const aeroGrp = new THREE.Group();
+      aeroGrp.visible = false;
+      const disc = new THREE.Mesh(aeroDiscGeo, this.wheelRimMat);
+      aeroGrp.add(disc);
+      for (let k = 0; k < 4; k++) {
+        const ang = (k / 4) * Math.PI * 2;
+        const slot = new THREE.Mesh(aeroSlotGeo, carbonMat);
+        slot.position.set(side * 0.14, Math.cos(ang) * 0.165, Math.sin(ang) * 0.165);
+        slot.rotation.set(ang, 0, 0);
+        aeroGrp.add(slot);
+      }
+
+      const offroadGrp = new THREE.Group();
+      offroadGrp.visible = false;
+      const tread = new THREE.Mesh(offroadTreadGeo, this.wheelTireMat);
+      offroadGrp.add(tread);
+      for (let r = 0; r < 6; r++) {
+        const ang = (r / 6) * Math.PI * 2;
+        const lug = new THREE.Mesh(offroadLugGeo, this.wheelRimMat);
+        lug.position.set(side * 0.142, Math.cos(ang) * 0.135, Math.sin(ang) * 0.135);
+        lug.rotation.set(ang, 0, 0);
+        offroadGrp.add(lug);
+      }
+
+      core.add(turbineGrp, sportGrp, aeroGrp, offroadGrp);
       pivot.add(core);
 
       const ring = new THREE.Mesh(podGlowRingGeo, accentMat);
-      ring.position.set(side * 0.138, 0, 0);
+      ring.position.set(side * 0.142, 0, 0);
       pivot.add(ring);
 
       this.group.add(pivot);
-      this.wheelPivots.push({ pivot, core, ring, side });
+      this.wheelPivots.push({
+        pivot,
+        core,
+        ring,
+        side,
+        styleGroups: {
+          turbine: turbineGrp,
+          sport: sportGrp,
+          aero: aeroGrp,
+          offroad: offroadGrp,
+        },
+      });
     }
+
+    // 6b. Exterior Vehicle Customization Kits (Underglow, Rear Spoiler, Roof Rack, Side Stripes)
+    const underSideGeo = new THREE.BoxGeometry(0.03, 0.018, 5.2);
+    const underEndGeo = new THREE.BoxGeometry(1.42, 0.018, 0.03);
+    for (const side of [-1, 1]) {
+      const ugSide = new THREE.Mesh(underSideGeo, accentMat);
+      ugSide.position.set(side * 0.96, 0.11, 1.25);
+      this.underglowGroup.add(ugSide);
+    }
+    const ugFront = new THREE.Mesh(underEndGeo, accentMat);
+    ugFront.position.set(0, 0.12, -2.28);
+    const ugRear = new THREE.Mesh(underEndGeo, accentMat);
+    ugRear.position.set(0, 0.12, 4.78);
+    this.underglowGroup.add(ugFront, ugRear);
+    this.group.add(this.underglowGroup);
+
+    const spoilerPylonGeo = new THREE.BoxGeometry(0.07, 0.24, 0.24);
+    const spoilerWingGeo = new THREE.BoxGeometry(2.12, 0.045, 0.34);
+    const spoilerEndGeo = new THREE.BoxGeometry(0.04, 0.16, 0.42);
+    const spoilerTrimGeo = new THREE.BoxGeometry(2.08, 0.016, 0.022);
+    for (const side of [-1, 1]) {
+      const pylon = new THREE.Mesh(spoilerPylonGeo, carbonMat);
+      pylon.position.set(side * 0.62, 2.18, 4.68);
+      pylon.rotation.x = 0.16;
+      this.spoilerGroup.add(pylon);
+
+      const endplate = new THREE.Mesh(spoilerEndGeo, hullPaintMat);
+      endplate.position.set(side * 1.07, 2.31, 4.76);
+      this.spoilerGroup.add(endplate);
+    }
+    const wingBlade = new THREE.Mesh(spoilerWingGeo, hullPaintMat);
+    wingBlade.position.set(0, 2.31, 4.76);
+    wingBlade.rotation.x = -0.1;
+    const wingTrim = new THREE.Mesh(spoilerTrimGeo, accentMat);
+    wingTrim.position.set(0, 2.32, 4.93);
+    this.spoilerGroup.add(wingBlade, wingTrim);
+    this.spoilerGroup.visible = false;
+    this.group.add(this.spoilerGroup);
+
+    const rackRailGeo = new THREE.BoxGeometry(0.055, 0.06, 3.6);
+    const rackCrossGeo = new THREE.BoxGeometry(1.88, 0.035, 0.065);
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(rackRailGeo, titaniumMat);
+      rail.position.set(side * 0.94, 2.17, 2.75);
+      this.roofRackGroup.add(rail);
+    }
+    for (const cz of [1.15, 2.15, 3.85, 4.55]) {
+      const cross = new THREE.Mesh(rackCrossGeo, carbonMat);
+      cross.position.set(0, 2.185, cz);
+      this.roofRackGroup.add(cross);
+    }
+    this.roofRackGroup.visible = false;
+    this.group.add(this.roofRackGroup);
+
+    const hoodStripeGeo = new THREE.BoxGeometry(0.14, 0.015, 1.38);
+    const sideStripeGeo = new THREE.BoxGeometry(0.018, 0.085, 4.18);
+    for (const side of [-1, 1]) {
+      const hs = new THREE.Mesh(hoodStripeGeo, accentMat);
+      hs.position.set(side * 0.24, 0.725, -1.72);
+      hs.rotation.x = 0.075;
+      this.stripeGroup.add(hs);
+
+      const ss = new THREE.Mesh(sideStripeGeo, accentMat);
+      ss.position.set(side * 1.09, 0.74, 2.65);
+      this.stripeGroup.add(ss);
+    }
+    this.stripeGroup.visible = false;
+    this.group.add(this.stripeGroup);
 
     this.disposables.push(
       frontNoseGeo,
@@ -1117,11 +1332,28 @@ export class CockpitRig {
       taillightBarGeo,
       podShroudGeo,
       podCoreGeo,
+      podHubGeo,
       podGlowRingGeo,
+      turbineBladeGeo,
+      sportSpokeGeo,
+      aeroDiscGeo,
+      aeroSlotGeo,
+      offroadTreadGeo,
+      offroadLugGeo,
+      underSideGeo,
+      underEndGeo,
+      spoilerPylonGeo,
+      spoilerWingGeo,
+      spoilerEndGeo,
+      spoilerTrimGeo,
+      rackRailGeo,
+      rackCrossGeo,
+      hoodStripeGeo,
+      sideStripeGeo,
     );
 
     // 7. RV MINI-HOME INTERIOR FIXTURES (Floor y = 0.19, Ceiling y = 2.02)
-    this.buildRvMiniHomeInterior(carbonMat, titaniumMat, seatBolsterMat, accentMat);
+    this.buildRvMiniHomeInterior(carbonMat, titaniumMat, seatBolsterMat, interiorAccentMat, maxAnisotropy);
 
     // 8. Properly Sloped, Flush-Sealed Windshield + Exterior Rain & Snow Shader on ALL windows
     const windshieldGeo = createQuadGeometry(wsBL, wsBR, wsTR, wsTL);
@@ -1232,12 +1464,16 @@ export class CockpitRig {
     titaniumMat: THREE.Material,
     seatBolsterMat: THREE.Material,
     accentMat: THREE.Material,
+    maxAnisotropy: number,
   ): void {
+    const woodFloorTex = createWoodFloorTexture(maxAnisotropy);
     const woodFloorMat = new THREE.MeshStandardMaterial({
-      color: 0x5c3d28,
-      roughness: 0.62,
-      metalness: 0.08,
+      color: 0xffffff,
+      map: woodFloorTex,
+      roughness: 0.64,
+      metalness: 0.06,
     });
+    this.disposables.push(woodFloorTex);
     const cabinetMat = new THREE.MeshStandardMaterial({
       color: 0x262f3f,
       roughness: 0.48,
@@ -1608,6 +1844,55 @@ export class CockpitRig {
     this.toiletFlushTimer = 1.4;
   }
 
+  public applyCustomization(cfg: VehicleCustomization): void {
+    this.hullPaintMat.color.set(cfg.bodyColor);
+    if (cfg.paintFinish === 'gloss') {
+      this.hullPaintMat.roughness = 0.14;
+      this.hullPaintMat.metalness = 0.18;
+      this.hullPaintMat.clearcoat = 0.92;
+      this.hullPaintMat.clearcoatRoughness = 0.08;
+      this.hullPaintMat.iridescence = 0;
+    } else if (cfg.paintFinish === 'matte') {
+      this.hullPaintMat.roughness = 0.68;
+      this.hullPaintMat.metalness = 0.16;
+      this.hullPaintMat.clearcoat = 0.04;
+      this.hullPaintMat.clearcoatRoughness = 0.65;
+      this.hullPaintMat.iridescence = 0;
+    } else if (cfg.paintFinish === 'pearl') {
+      this.hullPaintMat.roughness = 0.18;
+      this.hullPaintMat.metalness = 0.52;
+      this.hullPaintMat.clearcoat = 0.88;
+      this.hullPaintMat.clearcoatRoughness = 0.1;
+      this.hullPaintMat.iridescence = 0.65;
+      this.hullPaintMat.iridescenceIOR = 1.35;
+    } else {
+      this.hullPaintMat.roughness = 0.2;
+      this.hullPaintMat.metalness = 0.82;
+      this.hullPaintMat.clearcoat = 0.72;
+      this.hullPaintMat.clearcoatRoughness = 0.14;
+      this.hullPaintMat.iridescence = 0;
+    }
+    this.hullPaintMat.needsUpdate = true;
+
+    this.wheelRimMat.color.set(cfg.wheelColor);
+    for (let i = 0; i < this.wheelPivots.length; i++) {
+      const sg = this.wheelPivots[i].styleGroups;
+      sg.turbine.visible = cfg.wheelStyle === 'turbine';
+      sg.sport.visible = cfg.wheelStyle === 'sport';
+      sg.aero.visible = cfg.wheelStyle === 'aero';
+      sg.offroad.visible = cfg.wheelStyle === 'offroad';
+    }
+
+    this.headlightMat.color.set(cfg.headlightColor);
+    this.browLightMat.color.set(cfg.headlightColor);
+    this.browLightMat.emissive.set(cfg.headlightColor);
+
+    this.underglowGroup.visible = cfg.underglowOn;
+    this.spoilerGroup.visible = cfg.roofSpoiler;
+    this.roofRackGroup.visible = cfg.roofRack;
+    this.stripeGroup.visible = cfg.sideStripe;
+  }
+
   public setVehicleModel(_id: VehicleTypeId): void {
     this.vehicleModel = 'coupe';
   }
@@ -1753,7 +2038,7 @@ export class CockpitRig {
     );
     this.cabinGlassMat.opacity = THREE.MathUtils.damp(
       this.cabinGlassMat.opacity,
-      tintDark ? 0.94 : 0.09,
+      tintDark ? 0.985 : 0.09,
       6.5,
       delta,
     );
@@ -1765,7 +2050,7 @@ export class CockpitRig {
     );
     this.rvGlassMat.opacity = THREE.MathUtils.damp(
       this.rvGlassMat.opacity,
-      rvWindowTinted ? 0.94 : 0.11,
+      rvWindowTinted ? 0.985 : 0.11,
       6.5,
       delta,
     );
@@ -1816,28 +2101,33 @@ export class CockpitRig {
     );
     this.movieDisplay.update(elapsed, monitorOpen || rvTvOn);
 
-    // RV Mini-Home Fixtures animation
+    // RV Mini-Home Fixtures animation (0 light when lights, TV, and fridge are all off!)
     this.rvCeilingGlow = THREE.MathUtils.damp(
       this.rvCeilingGlow,
-      rvLightsOn ? 2.65 : 0.18,
+      rvLightsOn ? 2.4 : 0.0,
       6.5,
       delta,
     );
     this.rvCeilingLampMat.emissiveIntensity = THREE.MathUtils.damp(
       this.rvCeilingLampMat.emissiveIntensity,
-      rvLightsOn ? 1.85 : 0.08,
+      rvLightsOn ? 1.55 : 0.02,
       6.5,
       delta,
     );
 
     this.rvTvScreenMesh.visible = rvTvOn;
-    this.rvTvGlow = THREE.MathUtils.damp(this.rvTvGlow, rvTvOn ? 1.05 : 0, 6, delta);
-    const rvTotalGlow = this.rvCeilingGlow + this.rvTvGlow * 0.8;
+    this.rvTvGlow = THREE.MathUtils.damp(this.rvTvGlow, rvTvOn ? 1.0 : 0, 6, delta);
+    this.rvFridgeGlow = THREE.MathUtils.damp(this.rvFridgeGlow, rvFridgeOpen ? 0.45 : 0, 6.5, delta);
+    const rvTotalGlow = this.rvCeilingGlow + this.rvTvGlow * 0.85 + this.rvFridgeGlow;
     this.rvCabinLight.intensity = rvTotalGlow;
-    this.rvCabinLight.color
-      .copy(_rvWarmTint)
-      .lerp(_tvLightTint, rvTvOn && !rvLightsOn ? 0.65 : rvTvOn ? 0.18 : 0);
-    this.rvCabinLight.visible = Boolean(cabinOpts?.isInRvCabin) || rvLightsOn || rvTvOn;
+    this.rvCabinLight.color.copy(_rvWarmTint);
+    if (this.rvTvGlow > 0.05) {
+      this.rvCabinLight.color.lerp(_tvLightTint, !rvLightsOn ? 0.65 : 0.18);
+    }
+    if (this.rvFridgeGlow > 0.05 && !rvLightsOn) {
+      this.rvCabinLight.color.lerp(_fridgeGlowTint, THREE.MathUtils.clamp(this.rvFridgeGlow * 1.4, 0, 0.75));
+    }
+    this.rvCabinLight.visible = rvTotalGlow > 0.01;
     this.rvPassengerGroup.visible = Boolean(cabinOpts?.rvPassengerActive);
 
     this.rvCoffeeCupsGroup.visible = rvCoffeeBrewed;
@@ -1909,7 +2199,10 @@ export class CockpitRig {
         : isAir
           ? this.accentColorAir
           : this.accentColorRoad;
-    if (cabinTheme !== 'auto') {
+    if (cabinOpts?.customGlowHex) {
+      this.accentColorCustom.set(cabinOpts.customGlowHex);
+      targetAccent = this.accentColorCustom;
+    } else if (cabinTheme !== 'auto') {
       const hex =
         cabinTheme === 'amber'
           ? '#f59e0b'
@@ -1924,13 +2217,23 @@ export class CockpitRig {
       targetAccent = this.accentColorCustom;
     }
     this.currentAccent.lerp(targetAccent, 1 - Math.exp(-3.5 * delta));
-    const glowScale = boostActive ? 2.15 : 1.55;
+    const glowScale = boostActive ? 1.25 : 0.78;
     for (const mat of this.accentMaterials) {
       mat.color.copy(this.currentAccent);
       mat.emissive.copy(this.currentAccent);
       mat.emissiveIntensity = glowScale;
     }
-    const baseCabinGlow = boostActive ? 1.05 : 0.72;
+    const isInRv = Boolean(cabinOpts?.isInRvCabin);
+    const darkInteriorMode =
+      (!isInRv && tintDark && !roofLightOn && !monitorOpen) ||
+      (isInRv && rvWindowTinted && !rvLightsOn && !rvTvOn && !rvFridgeOpen);
+    const interiorGlowScale = darkInteriorMode ? 0.14 : boostActive ? 0.95 : 0.62;
+    for (const mat of this.interiorAccentMaterials) {
+      mat.color.copy(this.currentAccent);
+      mat.emissive.copy(this.currentAccent);
+      mat.emissiveIntensity = interiorGlowScale;
+    }
+    const baseCabinGlow = tintDark && !roofLightOn && !monitorOpen ? 0 : boostActive ? 0.85 : 0.42;
     const totalFrontGlow = Math.max(baseCabinGlow, this.roofDomeGlow + this.movieScreenGlow * 0.65);
     this.frontCabinLight.color.copy(this.currentAccent);
     if (this.roofDomeGlow > 0.05) {
@@ -1940,6 +2243,7 @@ export class CockpitRig {
       this.frontCabinLight.color.lerp(_tvLightTint, THREE.MathUtils.clamp(this.movieScreenGlow * 0.6, 0, 0.45));
     }
     this.frontCabinLight.intensity = totalFrontGlow;
+    this.frontCabinLight.visible = totalFrontGlow > 0.01;
 
     const shelterMul = sheltered ? 0.0 : 1.0;
     const atmoMul = THREE.MathUtils.clamp(1 - spaceFactor * 1.4, 0, 1) * shelterMul;

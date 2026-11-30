@@ -4,6 +4,7 @@ import {
   createCloudTexture,
   createCoruscantFacadeTextures,
   createFieldGroundTexture,
+  createFieldNormalTexture,
   createNeonSignTextures,
   createRoadTextures,
 } from './textures';
@@ -58,9 +59,11 @@ const CLOUD_COUNT = 240;
 const RAIN_COUNT = 750;
 
 const _dummy = new THREE.Object3D();
-const _glowDummy = new THREE.Object3D();
 const _color = new THREE.Color();
-const _quat = new THREE.Quaternion();
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _sunDirDefault = new THREE.Vector3(0.4, 0.5, -0.7);
 
 export type ChunkZoneType = 'city' | 'park' | 'fields' | 'viaduct';
 
@@ -458,6 +461,8 @@ interface CloudPuff {
   scaleX: number;
   scaleY: number;
   rot: number;
+  cosRot: number;
+  sinRot: number;
   layer: number;
 }
 
@@ -633,8 +638,17 @@ export class CoruscantWorld {
   private pedestrians: Pedestrian[] = [];
 
   private cloudMesh: THREE.InstancedMesh;
-  private cloudMaterial: THREE.MeshBasicMaterial;
+  private cloudMaterial: THREE.ShaderMaterial;
   private cloudPuffs: CloudPuff[] = [];
+  private readonly sharedWaterUniforms = {
+    uTime: { value: 0 },
+    uSkyHorizon: { value: new THREE.Color('#131b30') },
+  };
+  private readonly roadShaderUniforms = {
+    uTime: { value: 0 },
+    uWetness: { value: 0 },
+  };
+  private roadWetness = 0;
 
   private rainLines: THREE.LineSegments;
   private rainMaterial: THREE.LineBasicMaterial;
@@ -679,9 +693,12 @@ export class CoruscantWorld {
       const set = facadeSets[i];
       set.map.repeat.set(2, 5);
       set.emissiveMap.repeat.set(2, 5);
+      set.normalMap.repeat.set(2, 5);
       const mat = new THREE.MeshStandardMaterial({
         map: set.map,
         emissiveMap: set.emissiveMap,
+        normalMap: set.normalMap,
+        normalScale: new THREE.Vector2(0.75, 0.75),
         emissive: new THREE.Color(0xffffff),
         emissiveIntensity: 0.9,
         roughness: 0.4 + i * 0.1,
@@ -696,7 +713,7 @@ export class CoruscantWorld {
       this.group.add(imesh);
       this.towerMeshes.push(imesh);
 
-      this.disposables.push(set.map, set.emissiveMap, mat);
+      this.disposables.push(set.map, set.emissiveMap, set.normalMap, mat);
     }
 
     // 2. Architectural Metallic Trims, Spires, Domes & Skybridges
@@ -732,11 +749,15 @@ export class CoruscantWorld {
 
     // 2b. Countryside Fields, Rolling Hills, Ponds & Trees
     const fieldTex = createFieldGroundTexture(maxAnisotropy);
+    const fieldNormalTex = createFieldNormalTexture(maxAnisotropy);
     this.fieldMaterial = new THREE.MeshStandardMaterial({
       map: fieldTex,
-      color: 0x6f9646,
-      roughness: 0.92,
-      metalness: 0.04,
+      normalMap: fieldNormalTex,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      color: 0x678d42,
+      roughness: 0.96,
+      metalness: 0.02,
+      envMapIntensity: 0.35,
     });
     this.fieldMesh = new THREE.InstancedMesh(towerBoxGeo, this.fieldMaterial, MAX_FIELD_INSTANCES);
     this.fieldMesh.receiveShadow = false;
@@ -746,8 +767,9 @@ export class CoruscantWorld {
     const hillGeo = new THREE.DodecahedronGeometry(1, 1);
     this.hillMaterial = new THREE.MeshStandardMaterial({
       color: 0x4c6d33,
-      roughness: 0.88,
-      metalness: 0.05,
+      roughness: 0.9,
+      metalness: 0.03,
+      envMapIntensity: 0.35,
     });
     this.hillMesh = new THREE.InstancedMesh(hillGeo, this.hillMaterial, MAX_HILL_INSTANCES);
     this.hillMesh.receiveShadow = false;
@@ -758,10 +780,11 @@ export class CoruscantWorld {
     pondGeo.rotateX(-Math.PI / 2);
     this.pondMaterial = new THREE.MeshStandardMaterial({
       color: 0x1d4d6b,
-      roughness: 0.09,
-      metalness: 0.78,
-      envMapIntensity: 1.5,
+      roughness: 0.14,
+      metalness: 0.72,
+      envMapIntensity: 1.0,
     });
+    this.attachAnimatedWaterShader(this.pondMaterial, 'pond_water');
     this.pondMesh = new THREE.InstancedMesh(pondGeo, this.pondMaterial, MAX_POND_INSTANCES);
     this.pondMesh.frustumCulled = false;
     this.group.add(this.pondMesh);
@@ -789,6 +812,7 @@ export class CoruscantWorld {
 
     this.disposables.push(
       fieldTex,
+      fieldNormalTex,
       this.fieldMaterial,
       hillGeo,
       this.hillMaterial,
@@ -805,23 +829,34 @@ export class CoruscantWorld {
     roadTex.map.repeat.set(1, 8);
     roadTex.emissiveMap.repeat.set(1, 8);
     roadTex.roughnessMap.repeat.set(1, 8);
+    roadTex.normalMap.repeat.set(1, 8);
 
     this.roadMaterial = new THREE.MeshStandardMaterial({
       map: roadTex.map,
       emissiveMap: roadTex.emissiveMap,
       emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 0.65,
       roughnessMap: roadTex.roughnessMap,
+      normalMap: roadTex.normalMap,
+      normalScale: new THREE.Vector2(0.7, 0.7),
       roughness: 0.65,
       metalness: 0.28,
-      envMapIntensity: 1.35,
+      envMapIntensity: 0.95,
     });
+    this.attachWetRoadShader(this.roadMaterial);
     const roadGeo = new THREE.BoxGeometry(1, 1, 1);
     this.roadMesh = new THREE.InstancedMesh(roadGeo, this.roadMaterial, MAX_ROAD_INSTANCES);
     this.roadMesh.receiveShadow = true;
     this.roadMesh.frustumCulled = false;
     this.group.add(this.roadMesh);
-    this.disposables.push(roadTex.map, roadTex.emissiveMap, roadTex.roughnessMap, this.roadMaterial, roadGeo);
+    this.disposables.push(
+      roadTex.map,
+      roadTex.emissiveMap,
+      roadTex.roughnessMap,
+      roadTex.normalMap,
+      this.roadMaterial,
+      roadGeo,
+    );
 
     // 4. Boulevard Streetlight Pylons & Lamps
     const poleGeo = new THREE.BoxGeometry(0.35, 6.2, 0.35);
@@ -1176,16 +1211,66 @@ export class CoruscantWorld {
     }
     if (this.pedestrianMesh.instanceColor) this.pedestrianMesh.instanceColor.needsUpdate = true;
 
-    // 10. Layered 3D Cloud Sea (Y = 74..132m)
+    // 10. Layered 3D Cloud Sea (Y = 74..132m) with sun-lit volumetric shading
     const cloudTex = createCloudTexture();
     const cloudGeo = new THREE.PlaneGeometry(1, 1);
-    this.cloudMaterial = new THREE.MeshBasicMaterial({
-      map: cloudTex,
-      color: 0xffffff,
+    this.cloudMaterial = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.45,
       depthWrite: false,
       side: THREE.DoubleSide,
+      uniforms: {
+        uMap: { value: cloudTex },
+        uCloudTint: { value: new THREE.Color('#ffffff') },
+        uSunDir: { value: new THREE.Vector3(0.4, 0.5, -0.7) },
+        uSunColor: { value: new THREE.Color('#fff5e0') },
+        uNightFactor: { value: 0.5 },
+        uOpacity: { value: 0.45 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vec4 pos = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            pos = instanceMatrix * pos;
+          #endif
+          vec4 wp = modelMatrix * pos;
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform vec3 uCloudTint;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uNightFactor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+
+        void main() {
+          vec4 tex = texture2D(uMap, vUv);
+          float alpha = tex.a * uOpacity;
+          if (alpha < 0.01) discard;
+
+          // Distance soft fade near camera to avoid harsh billboard pop
+          float camDist = length(vWorldPos - cameraPosition);
+          alpha *= smoothstep(14.0, 56.0, camDist);
+
+          float topShade = smoothstep(0.15, 0.88, vUv.y);
+          vec3 shadowTint = mix(uCloudTint * 0.68, vec3(0.10, 0.14, 0.24), uNightFactor * 0.72);
+          vec3 litTint = uCloudTint * (1.06 - uNightFactor * 0.28);
+          vec3 col = mix(shadowTint, litTint, topShade);
+
+          vec3 viewDir = normalize(vWorldPos - cameraPosition);
+          float forwardScatter = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 4.0);
+          col += uSunColor * forwardScatter * (1.0 - uNightFactor * 0.78) * 0.34;
+
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
     });
     this.cloudMesh = new THREE.InstancedMesh(cloudGeo, this.cloudMaterial, CLOUD_COUNT);
     this.cloudMesh.frustumCulled = false;
@@ -1196,13 +1281,16 @@ export class CoruscantWorld {
     const cloudLayers = [76, 96, 118];
     for (let i = 0; i < CLOUD_COUNT; i++) {
       const layer = i % 3;
+      const rot = Math.random() * Math.PI * 2;
       this.cloudPuffs.push({
         ox: (Math.random() - 0.5) * 1350,
         oy: cloudLayers[layer] + (Math.random() - 0.5) * 14,
         oz: (Math.random() - 0.5) * 1350,
         scaleX: 110 + Math.random() * 140,
         scaleY: 44 + Math.random() * 52,
-        rot: Math.random() * Math.PI * 2,
+        rot,
+        cosRot: Math.cos(rot),
+        sinRot: Math.sin(rot),
         layer,
       });
     }
@@ -1331,6 +1419,7 @@ export class CoruscantWorld {
         roughness: 0.08,
         metalness: 0.35,
       });
+      this.attachAnimatedWaterShader(waterMat, 'pool_water');
       this.disposables.push(waterMat);
       const water = new THREE.Mesh(poolWaterGeo, waterMat);
       water.position.set(0, 0.41, 2.2);
@@ -1550,6 +1639,7 @@ export class CoruscantWorld {
       metalness: 0.78,
       envMapIntensity: 1.5,
     });
+    this.attachAnimatedWaterShader(lakeWaterMat, 'lake_water');
     const lakeWater = new THREE.Mesh(lakeWaterGeo, lakeWaterMat);
     lakeWater.position.set(25, 0.02, -2);
     this.serbosGroup.add(lakeWater);
@@ -1869,8 +1959,174 @@ export class CoruscantWorld {
     }
   }
 
+  private attachWetRoadShader(mat: THREE.MeshStandardMaterial): void {
+    const uniforms = this.roadShaderUniforms;
+    mat.customProgramCacheKey = () => 'wet_road_puddle_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = uniforms.uTime;
+      shader.uniforms.uWetness = uniforms.uWetness;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vCustomWorldPos;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vec4 rwPos = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  rwPos = instanceMatrix * rwPos;
+#endif
+rwPos = modelMatrix * rwPos;
+vCustomWorldPos = rwPos.xyz;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uTime;
+uniform float uWetness;
+varying vec3 vCustomWorldPos;
+
+float roadHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float roadNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(roadHash21(i), roadHash21(i + vec2(1.0, 0.0)), u.x),
+    mix(roadHash21(i + vec2(0.0, 1.0)), roadHash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+vec2 roadRippleGrad(vec2 p, float t) {
+  vec2 cell = floor(p);
+  vec2 f = fract(p) - 0.5;
+  float h = roadHash21(cell);
+  float phase = fract(t * 1.45 + h * 7.0);
+  vec2 center = vec2(roadHash21(cell + 13.7) - 0.5, roadHash21(cell + 29.1) - 0.5) * 0.4;
+  vec2 d = f - center;
+  float dist = length(d);
+  float ring = sin((dist - phase * 0.55) * 32.0) * exp(-dist * 7.5) * (1.0 - phase);
+  return (d / max(dist, 0.001)) * ring;
+}`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+float puddleNoise = roadNoise2(vCustomWorldPos.xz * 0.085) * 0.72 + roadNoise2(vCustomWorldPos.xz * 0.24) * 0.28;
+float puddleMask = smoothstep(0.50, 0.74, puddleNoise) * uWetness;
+diffuseColor.rgb *= mix(1.0, 0.54, uWetness * (0.42 + 0.58 * puddleMask));`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor * mix(1.0, 0.62, uWetness), 0.045, puddleMask);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+if (puddleMask > 0.06) {
+  vec2 rGrad = roadRippleGrad(vCustomWorldPos.xz * 1.25, uTime);
+  normal = normalize(normal + vec3(rGrad.x, rGrad.y, 0.0) * (puddleMask * 0.16));
+}`,
+        );
+    };
+  }
+
+  private attachAnimatedWaterShader(mat: THREE.MeshStandardMaterial, cacheKey: string): void {
+    const uniforms = this.sharedWaterUniforms;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = uniforms.uTime;
+      shader.uniforms.uSkyHorizon = uniforms.uSkyHorizon;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vWaterWorldPos;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vec4 wwPos = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  wwPos = instanceMatrix * wwPos;
+#endif
+wwPos = modelMatrix * wwPos;
+vWaterWorldPos = wwPos.xyz;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uTime;
+uniform vec3 uSkyHorizon;
+varying vec3 vWaterWorldPos;`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+vec2 wp = vWaterWorldPos.xz;
+float w1 = sin(wp.x * 1.9 + uTime * 2.3) * cos(wp.y * 1.7 - uTime * 1.8);
+float w2 = sin((wp.x + wp.y) * 3.4 - uTime * 2.9);
+normal = normalize(normal + vec3(w1 * 0.055 + w2 * 0.03, w2 * 0.055 - w1 * 0.03, 0.0));`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+float waterFresnel = pow(1.0 - clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0), 3.0);
+totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
+        );
+    };
+  }
+
   public getNearbyBuildings(): BuildingFootprint[] {
     return this.activeBuildings;
+  }
+
+  public fillBuildingsNear(
+    x: number,
+    z: number,
+    radius: number,
+    out: BuildingFootprint[],
+  ): BuildingFootprint[] {
+    out.length = 0;
+    for (let i = 0; i < this.activeBuildings.length; i++) {
+      const b = this.activeBuildings[i];
+      if (Math.abs(b.x - x) <= radius + b.halfW && Math.abs(b.z - z) <= radius + b.halfD) {
+        out.push(b);
+      }
+    }
+    return out;
+  }
+
+  public isOffRoadAt(x: number, z: number): boolean {
+    const cx = Math.round(x / CHUNK_SIZE);
+    const cz = Math.round(z / CHUNK_SIZE);
+    const lx = x - cx * CHUNK_SIZE;
+    const lz = z - cz * CHUNK_SIZE;
+    if (this.biomeId === 'earth' && cx === 0 && cz === 0 && Math.abs(x) < 46 && z > -50 && z < 30) {
+      return false;
+    }
+    const arms = getChunkRoadArms(cx, cz, this.worldSeed);
+    const halfRoad = 19.2;
+    const onNS = Math.abs(lx) <= halfRoad && ((lz <= 0 && arms.n) || (lz >= 0 && arms.s) || Math.abs(lz) <= halfRoad);
+    const onEW = Math.abs(lz) <= halfRoad && ((lx <= 0 && arms.w) || (lx >= 0 && arms.e) || Math.abs(lx) <= halfRoad);
+    if (onNS || onEW) return false;
+    const zone = getChunkZone(cx, cz, BIOMES[this.biomeId].openThreshold, this.worldSeed);
+    return zone === 'fields' || zone === 'park';
   }
 
   public getLandmarks(): WorldLandmark[] {
@@ -3022,9 +3278,13 @@ export class CoruscantWorld {
     shelteredInHangar = false,
     carPos: THREE.Vector3 = vehiclePos,
     carHeading: number = vehicleHeading,
+    sunDir: THREE.Vector3 = _sunDirDefault,
   ): number {
     this.group.visible = !insideInterior && spaceFactor < 0.99;
     if (!this.group.visible) return 0;
+
+    this.sharedWaterUniforms.uTime.value = elapsed;
+    this.sharedWaterUniforms.uSkyHorizon.value.copy(horizonColor);
 
     if (this.reptiloidBeaconRing) {
       this.reptiloidBeaconRing.rotation.y = elapsed * 1.4;
@@ -3064,8 +3324,13 @@ export class CoruscantWorld {
 
     const isWet = weather === 'rain' || weather === 'storm';
     const isSnow = weather === 'snow' || this.season === 'winter';
-    const targetRoughness = isWet ? 0.08 : isSnow ? 0.52 : 0.35;
-    const targetMetalness = isWet ? 0.85 : isSnow ? 0.12 : 0.32;
+    const targetWetness = weather === 'storm' ? 1.0 : weather === 'rain' ? 0.78 : 0.0;
+    this.roadWetness = THREE.MathUtils.damp(this.roadWetness, targetWetness, isWet ? 0.85 : 0.32, delta);
+    this.roadShaderUniforms.uWetness.value = this.roadWetness;
+    this.roadShaderUniforms.uTime.value = elapsed;
+
+    const targetRoughness = isWet ? 0.09 : isSnow ? 0.52 : 0.35;
+    const targetMetalness = isWet ? 0.82 : isSnow ? 0.12 : 0.32;
     this.roadMaterial.roughness = THREE.MathUtils.damp(
       this.roadMaterial.roughness,
       targetRoughness,
@@ -3079,17 +3344,17 @@ export class CoruscantWorld {
       delta,
     );
     if (isWet) {
-      this.roadMaterial.color.set('#1e293b');
+      this.roadMaterial.color.set('#273549');
     } else if (isSnow) {
       this.roadMaterial.color.set('#e2e8f0');
     } else {
       this.roadMaterial.color.set(biome.roadColor);
     }
-    this.roadMaterial.emissiveIntensity = 0.35 + nightFactor * 0.85;
-    this.roadMaterial.envMapIntensity = 1.4 - nightFactor * 0.65;
-    this.pondMaterial.envMapIntensity = 1.5 - nightFactor * 0.75;
+    this.roadMaterial.emissiveIntensity = 0.28 + nightFactor * 0.75;
+    this.roadMaterial.envMapIntensity = 0.95 - nightFactor * 0.35;
+    this.pondMaterial.envMapIntensity = 1.05 - nightFactor * 0.4;
 
-    // 1. Animate 3D Flying Cars + Thrusters (or Ground Street Cars on Earth/Moscow)
+    // 1. Animate 3D Flying Cars + Thrusters (direct Float32Array writes — zero Object3D.updateMatrix overhead)
     const activeCars = spaceFactor > 0.72 ? 0 : Math.floor(biome.carCount * this.trafficScale);
     const isEarth = this.biomeId === 'earth';
     this.flyingCarMesh.visible = activeCars > 0;
@@ -3097,6 +3362,8 @@ export class CoruscantWorld {
     if (activeCars > 0) {
       this.flyingCarMesh.count = activeCars;
       this.flyingCarGlowMesh.count = activeCars;
+      const flyArr = this.flyingCarMesh.instanceMatrix.array as Float32Array;
+      const flyGlowArr = this.flyingCarGlowMesh.instanceMatrix.array as Float32Array;
       const carWrap = 650;
       for (let i = 0; i < activeCars; i++) {
         const c = this.flyingCars[i];
@@ -3110,23 +3377,44 @@ export class CoruscantWorld {
         else if (c.z - vehiclePos.z < -carWrap) c.z += carWrap * 2;
 
         const hoverY = c.y + Math.sin(elapsed * 1.8 + c.bobPhase) * 0.35;
-        const yaw = c.dirX !== 0 ? (c.dirX > 0 ? Math.PI / 2 : -Math.PI / 2) : c.dirZ > 0 ? 0 : Math.PI;
+        // Axis-aligned yaw rotation matrix: cy = dirZ, sy = dirX
+        const cy = c.dirZ;
+        const sy = c.dirX;
+        const o = i * 16;
 
-        _dummy.position.set(c.x, hoverY, c.z);
-        _dummy.rotation.set(0, yaw, 0);
-        _dummy.scale.setScalar(1);
-        _dummy.updateMatrix();
-        this.flyingCarMesh.setMatrixAt(i, _dummy.matrix);
+        flyArr[o] = cy;
+        flyArr[o + 1] = 0;
+        flyArr[o + 2] = -sy;
+        flyArr[o + 3] = 0;
+        flyArr[o + 4] = 0;
+        flyArr[o + 5] = 1;
+        flyArr[o + 6] = 0;
+        flyArr[o + 7] = 0;
+        flyArr[o + 8] = sy;
+        flyArr[o + 9] = 0;
+        flyArr[o + 10] = cy;
+        flyArr[o + 11] = 0;
+        flyArr[o + 12] = c.x;
+        flyArr[o + 13] = hoverY;
+        flyArr[o + 14] = c.z;
+        flyArr[o + 15] = 1;
 
-        _glowDummy.position.set(
-          c.x - c.dirX * 2.65,
-          hoverY - 0.05,
-          c.z - c.dirZ * 2.65,
-        );
-        _glowDummy.rotation.set(0, yaw, 0);
-        _glowDummy.scale.setScalar(1);
-        _glowDummy.updateMatrix();
-        this.flyingCarGlowMesh.setMatrixAt(i, _glowDummy.matrix);
+        flyGlowArr[o] = cy;
+        flyGlowArr[o + 1] = 0;
+        flyGlowArr[o + 2] = -sy;
+        flyGlowArr[o + 3] = 0;
+        flyGlowArr[o + 4] = 0;
+        flyGlowArr[o + 5] = 1;
+        flyGlowArr[o + 6] = 0;
+        flyGlowArr[o + 7] = 0;
+        flyGlowArr[o + 8] = sy;
+        flyGlowArr[o + 9] = 0;
+        flyGlowArr[o + 10] = cy;
+        flyGlowArr[o + 11] = 0;
+        flyGlowArr[o + 12] = c.x - c.dirX * 2.65;
+        flyGlowArr[o + 13] = hoverY - 0.05;
+        flyGlowArr[o + 14] = c.z - c.dirZ * 2.65;
+        flyGlowArr[o + 15] = 1;
       }
       this.flyingCarMesh.instanceMatrix.needsUpdate = true;
       this.flyingCarGlowMesh.instanceMatrix.needsUpdate = true;
@@ -3139,10 +3427,11 @@ export class CoruscantWorld {
     if (activeGroundCars > 0) {
       this.groundCarMesh.count = activeGroundCars;
       this.groundCarGlowMesh.count = activeGroundCars;
+      const gArr = this.groundCarMesh.instanceMatrix.array as Float32Array;
+      const gGlowArr = this.groundCarGlowMesh.instanceMatrix.array as Float32Array;
       const gWrap = 560;
       for (let i = 0; i < activeGroundCars; i++) {
         const c = this.groundCars[i];
-        // Yield politely if player is walking close in front of the street car
         const dxP = vehiclePos.x - c.x;
         const dzP = vehiclePos.z - c.z;
         const ahead = dxP * c.dirX + dzP * c.dirZ;
@@ -3159,18 +3448,43 @@ export class CoruscantWorld {
         if (c.z - vehiclePos.z > gWrap) c.z -= gWrap * 2;
         else if (c.z - vehiclePos.z < -gWrap) c.z += gWrap * 2;
 
-        const yaw = c.dirX !== 0 ? (c.dirX > 0 ? Math.PI / 2 : -Math.PI / 2) : c.dirZ > 0 ? 0 : Math.PI;
-        _dummy.position.set(c.x, 0, c.z);
-        _dummy.rotation.set(0, yaw, 0);
-        _dummy.scale.setScalar(1);
-        _dummy.updateMatrix();
-        this.groundCarMesh.setMatrixAt(i, _dummy.matrix);
+        const cy = c.dirZ;
+        const sy = c.dirX;
+        const o = i * 16;
 
-        _glowDummy.position.set(c.x + c.dirX * 2.15, 0.56, c.z + c.dirZ * 2.15);
-        _glowDummy.rotation.set(0, yaw, 0);
-        _glowDummy.scale.setScalar(1);
-        _glowDummy.updateMatrix();
-        this.groundCarGlowMesh.setMatrixAt(i, _glowDummy.matrix);
+        gArr[o] = cy;
+        gArr[o + 1] = 0;
+        gArr[o + 2] = -sy;
+        gArr[o + 3] = 0;
+        gArr[o + 4] = 0;
+        gArr[o + 5] = 1;
+        gArr[o + 6] = 0;
+        gArr[o + 7] = 0;
+        gArr[o + 8] = sy;
+        gArr[o + 9] = 0;
+        gArr[o + 10] = cy;
+        gArr[o + 11] = 0;
+        gArr[o + 12] = c.x;
+        gArr[o + 13] = 0;
+        gArr[o + 14] = c.z;
+        gArr[o + 15] = 1;
+
+        gGlowArr[o] = cy;
+        gGlowArr[o + 1] = 0;
+        gGlowArr[o + 2] = -sy;
+        gGlowArr[o + 3] = 0;
+        gGlowArr[o + 4] = 0;
+        gGlowArr[o + 5] = 1;
+        gGlowArr[o + 6] = 0;
+        gGlowArr[o + 7] = 0;
+        gGlowArr[o + 8] = sy;
+        gGlowArr[o + 9] = 0;
+        gGlowArr[o + 10] = cy;
+        gGlowArr[o + 11] = 0;
+        gGlowArr[o + 12] = c.x + c.dirX * 2.15;
+        gGlowArr[o + 13] = 0.56;
+        gGlowArr[o + 14] = c.z + c.dirZ * 2.15;
+        gGlowArr[o + 15] = 1;
       }
       this.groundCarMesh.instanceMatrix.needsUpdate = true;
       this.groundCarGlowMesh.instanceMatrix.needsUpdate = true;
@@ -3188,6 +3502,7 @@ export class CoruscantWorld {
     if (vehiclePos.y < 45 && activePeds > 0) {
       this.pedestrianMesh.visible = true;
       this.pedestrianMesh.count = activePeds;
+      const pedArr = this.pedestrianMesh.instanceMatrix.array as Float32Array;
       const pedWrap = 320;
       for (let i = 0; i < activePeds; i++) {
         const p = this.pedestrians[i];
@@ -3277,7 +3592,6 @@ export class CoruscantWorld {
                   localZ += (localZ < 1.2 ? -1 : 1) * p.speed * delta * 1.15;
                 }
               } else {
-                // Gentle outer steering halo so pedestrians curve smoothly around the motorhome
                 localX += sideSign * p.speed * delta * 0.85;
               }
               p.x = carPos.x + localX * carCos + localZ * carSin;
@@ -3288,51 +3602,68 @@ export class CoruscantWorld {
 
         const stepX = p.x - prevX;
         const stepZ = p.z - prevZ;
-        const pedYaw =
-          Math.abs(stepX) + Math.abs(stepZ) > 0.0001 && Math.abs(stepX) + Math.abs(stepZ) < 5
-            ? Math.atan2(stepX, stepZ)
-            : p.dirX !== 0
-              ? p.dirX > 0
-                ? Math.PI / 2
-                : -Math.PI / 2
-              : p.dirZ > 0
-                ? 0
-                : Math.PI;
+        let cy = p.dirZ;
+        let sy = p.dirX;
+        const stepSum = Math.abs(stepX) + Math.abs(stepZ);
+        if (stepSum > 0.0001 && stepSum < 5) {
+          const invLen = 1 / Math.hypot(stepX, stepZ);
+          sy = stepX * invLen;
+          cy = stepZ * invLen;
+        }
 
         const strideBob = Math.abs(Math.sin(elapsed * 6.2 + p.phase)) * 0.09;
-        _dummy.position.set(p.x, strideBob, p.z);
-        _dummy.rotation.set(0, pedYaw, 0);
-        _dummy.scale.setScalar(p.scale);
-        _dummy.updateMatrix();
-        this.pedestrianMesh.setMatrixAt(i, _dummy.matrix);
+        const sc = p.scale;
+        const o = i * 16;
+        pedArr[o] = cy * sc;
+        pedArr[o + 1] = 0;
+        pedArr[o + 2] = -sy * sc;
+        pedArr[o + 3] = 0;
+        pedArr[o + 4] = 0;
+        pedArr[o + 5] = sc;
+        pedArr[o + 6] = 0;
+        pedArr[o + 7] = 0;
+        pedArr[o + 8] = sy * sc;
+        pedArr[o + 9] = 0;
+        pedArr[o + 10] = cy * sc;
+        pedArr[o + 11] = 0;
+        pedArr[o + 12] = p.x;
+        pedArr[o + 13] = strideBob;
+        pedArr[o + 14] = p.z;
+        pedArr[o + 15] = 1;
       }
       this.pedestrianMesh.instanceMatrix.needsUpdate = true;
     } else {
       this.pedestrianMesh.visible = false;
     }
 
-    // 3. Animate 3D Cloud Sea (fades out cleanly above 200m as you enter orbit)
+    // 3. Animate 3D Cloud Sea (direct Float32Array billboard matrix writes + sun-lit shader)
     const cloudWrap = 680;
     const atmoMask = THREE.MathUtils.clamp(1 - spaceFactor * 1.35, 0, 1);
     const targetCloudOpacity =
-      (weather === 'clear' ? 0.24 : weather === 'cloudy' ? 0.56 : weather === 'rain' ? 0.62 : 0.72) *
+      (weather === 'clear' ? 0.28 : weather === 'cloudy' ? 0.58 : weather === 'rain' ? 0.65 : 0.76) *
       atmoMask;
-    this.cloudMaterial.opacity = THREE.MathUtils.damp(
-      this.cloudMaterial.opacity,
+    const cUniforms = this.cloudMaterial.uniforms;
+    cUniforms.uOpacity.value = THREE.MathUtils.damp(
+      cUniforms.uOpacity.value,
       targetCloudOpacity,
       1.5,
       delta,
     );
-    this.cloudMaterial.color.copy(cloudTint).lerp(_color.set(biome.cloudTint), 0.35);
+    cUniforms.uCloudTint.value.copy(cloudTint).lerp(_color.set(biome.cloudTint), 0.35);
+    cUniforms.uSunDir.value.copy(sunDir);
+    cUniforms.uNightFactor.value = nightFactor;
 
     const visibleCloudRatio =
       (weather === 'clear' ? 0.42 : weather === 'cloudy' ? 0.9 : 1.0) * biome.cloudDensity * this.fxScale;
     const activeClouds = Math.min(CLOUD_COUNT, Math.floor(CLOUD_COUNT * visibleCloudRatio));
     this.cloudMesh.count = activeClouds;
-    this.cloudMesh.visible = this.cloudMaterial.opacity > 0.01;
+    this.cloudMesh.visible = cUniforms.uOpacity.value > 0.01;
 
     if (this.cloudMesh.visible) {
-      _quat.copy(cameraQuat);
+      _camRight.set(1, 0, 0).applyQuaternion(cameraQuat);
+      _camUp.set(0, 1, 0).applyQuaternion(cameraQuat);
+      _camFwd.set(0, 0, 1).applyQuaternion(cameraQuat);
+      const cArr = this.cloudMesh.instanceMatrix.array as Float32Array;
       for (let i = 0; i < activeClouds; i++) {
         const p = this.cloudPuffs[i];
         p.ox += delta * (1.8 + p.layer * 0.9);
@@ -3344,13 +3675,30 @@ export class CoruscantWorld {
           vehiclePos.z +
           ((((p.oz - vehiclePos.z + cloudWrap) % (cloudWrap * 2)) + cloudWrap * 2) % (cloudWrap * 2) -
             cloudWrap);
+        const wy = p.oy + Math.sin(elapsed * 0.25 + i) * 1.2;
 
-        _dummy.position.set(wx, p.oy + Math.sin(elapsed * 0.25 + i) * 1.2, wz);
-        _dummy.quaternion.copy(_quat);
-        _dummy.rotateZ(p.rot);
-        _dummy.scale.set(p.scaleX, p.scaleY, 1);
-        _dummy.updateMatrix();
-        this.cloudMesh.setMatrixAt(i, _dummy.matrix);
+        const cR = p.cosRot;
+        const sR = p.sinRot;
+        const sx = p.scaleX;
+        const sy = p.scaleY;
+        const o = i * 16;
+
+        cArr[o] = (_camRight.x * cR + _camUp.x * sR) * sx;
+        cArr[o + 1] = (_camRight.y * cR + _camUp.y * sR) * sx;
+        cArr[o + 2] = (_camRight.z * cR + _camUp.z * sR) * sx;
+        cArr[o + 3] = 0;
+        cArr[o + 4] = (-_camRight.x * sR + _camUp.x * cR) * sy;
+        cArr[o + 5] = (-_camRight.y * sR + _camUp.y * cR) * sy;
+        cArr[o + 6] = (-_camRight.z * sR + _camUp.z * cR) * sy;
+        cArr[o + 7] = 0;
+        cArr[o + 8] = _camFwd.x;
+        cArr[o + 9] = _camFwd.y;
+        cArr[o + 10] = _camFwd.z;
+        cArr[o + 11] = 0;
+        cArr[o + 12] = wx;
+        cArr[o + 13] = wy;
+        cArr[o + 14] = wz;
+        cArr[o + 15] = 1;
       }
       this.cloudMesh.instanceMatrix.needsUpdate = true;
     }

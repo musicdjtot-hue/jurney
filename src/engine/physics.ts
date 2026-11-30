@@ -58,6 +58,9 @@ export class VehiclePhysics {
 
   private prevForwardSpeed = 0;
   private distanceTraveled = 0;
+  private heaveVel = 0;
+  private pitchVel = 0;
+  private rollVel = 0;
   private onPlanetSwitch?: (planetId: PlanetId, centerX?: number, centerZ?: number) => void;
 
   public triggerBoost(): void {
@@ -86,6 +89,9 @@ export class VehiclePhysics {
     this.roll = 0;
     this.steerAngle = 0;
     this.suspensionHeave = 0;
+    this.heaveVel = 0;
+    this.pitchVel = 0;
+    this.rollVel = 0;
 
     this.activeFloorY = options?.floorY ?? 0;
     this.walkClampRect = options?.clampRect ? { ...options.clampRect } : null;
@@ -128,6 +134,9 @@ export class VehiclePhysics {
     this.walkBob = 0;
     this.forwardSpeed = 0;
     this.lateralSpeed = 0;
+    this.heaveVel = 0;
+    this.pitchVel = 0;
+    this.rollVel = 0;
     if (this.flightState === 'flight') {
       this.targetFlightAltitude = Math.max(2.5, this.position.y);
     }
@@ -264,6 +273,9 @@ export class VehiclePhysics {
       skipCarCollision?: boolean;
       clampWalkBounds?: (pos: THREE.Vector3) => void;
       engineRunning?: boolean;
+      offRoad?: boolean;
+      winterSnow?: boolean;
+      autopilotActive?: boolean;
     },
   ): void {
     const delta = Math.min(dt, 0.05);
@@ -295,10 +307,14 @@ export class VehiclePhysics {
     const boostActive = engineRunning && (this.boostTimer > 0 || inputs.boost);
     const throttleOn = engineRunning && inputs.throttle;
     const isRoad = this.flightState === 'road';
-    const wetFactor = weather === 'rain' ? 0.35 : weather === 'storm' ? 0.55 : 0;
+    const wetFactor = weather === 'rain' ? 0.42 : weather === 'storm' ? 0.68 : 0;
+    const snowFactor = weather === 'snow' || options?.winterSnow ? 0.52 : 0;
+    const offRoadFactor = isRoad && options?.offRoad ? 1.0 : 0.0;
+    const absPreSpeed = Math.abs(this.forwardSpeed);
+    const hydroplane = isRoad ? wetFactor * THREE.MathUtils.clamp((absPreSpeed - 34) / 38, 0, 1) : 0;
 
-    const baseRoadMax = 68;
-    const boostRoadMax = 98;
+    const baseRoadMax = offRoadFactor > 0 ? 54 : 68;
+    const boostRoadMax = offRoadFactor > 0 ? 82 : 98;
     const maxForward = isRoad
       ? boostActive
         ? boostRoadMax
@@ -313,8 +329,8 @@ export class VehiclePhysics {
     const speedRatio = Math.abs(this.forwardSpeed) / maxForward;
     const torqueCurve = Math.max(0.25, 1.0 - speedRatio * 0.64);
     const accelBase = boostActive ? 46 : 24;
-    const engineAccel = accelBase * torqueCurve;
-    const brakeDecel = isRoad ? 34 : 28;
+    const engineAccel = accelBase * torqueCurve * (1 - offRoadFactor * 0.14);
+    const brakeDecel = (isRoad ? 34 : 28) * (1 - wetFactor * 0.12 - snowFactor * 0.16);
 
     let longitudinalAccel = 0;
 
@@ -339,9 +355,13 @@ export class VehiclePhysics {
       }
     }
 
-    const aeroDrag = (isRoad ? 0.0011 : 0.0007) * this.forwardSpeed * Math.abs(this.forwardSpeed);
+    const aeroDrag =
+      ((isRoad ? 0.0011 : 0.0007) + hydroplane * 0.00085) *
+      this.forwardSpeed *
+      Math.abs(this.forwardSpeed);
     const rollingDrag = isRoad
-      ? Math.sign(this.forwardSpeed) * (Math.abs(this.forwardSpeed) > 0.2 ? 0.75 : 0)
+      ? Math.sign(this.forwardSpeed) *
+        (Math.abs(this.forwardSpeed) > 0.2 ? 0.75 + offRoadFactor * 1.45 + snowFactor * 0.45 : 0)
       : this.forwardSpeed * 0.04;
 
     this.forwardSpeed += (longitudinalAccel - aeroDrag - rollingDrag) * delta;
@@ -355,41 +375,70 @@ export class VehiclePhysics {
 
     const digitalSteer = (inputs.steerLeft ? 1 : 0) - (inputs.steerRight ? 1 : 0);
     const rawSteer = THREE.MathUtils.clamp(digitalSteer + inputs.steerAxis, -1, 1);
-    const steerResponsiveness = isRoad ? 7.5 : 4.2;
+    const steerResponsiveness = isRoad ? 7.8 - snowFactor * 1.4 : 4.2;
     this.steerAngle = THREE.MathUtils.damp(this.steerAngle, rawSteer, steerResponsiveness, delta);
 
     if (isRoad) {
       const absSpeed = Math.abs(this.forwardSpeed);
       const lowSpeedFactor = THREE.MathUtils.clamp(absSpeed / 6, 0, 1);
-      const highSpeedDamp = 1 / (1 + absSpeed * 0.022);
+      const highSpeedDamp = 1 / (1 + absSpeed * (0.022 + hydroplane * 0.008));
       const reverseSign = this.forwardSpeed >= -0.05 ? 1 : -1;
-      const yawRate = this.steerAngle * 1.45 * lowSpeedFactor * highSpeedDamp * reverseSign;
+      const gripSteerScale = 1 - snowFactor * 0.12 - hydroplane * 0.14;
+      const yawRate = this.steerAngle * 1.45 * gripSteerScale * lowSpeedFactor * highSpeedDamp * reverseSign;
 
       this.heading += yawRate * delta;
 
       const centripetal = this.forwardSpeed * yawRate;
-      const targetSlip = centripetal * (0.045 + wetFactor * 0.075);
-      const gripLambda = 9.0 - wetFactor * 3.8;
+      const targetSlip = centripetal * (0.045 + wetFactor * 0.08 + snowFactor * 0.095 + offRoadFactor * 0.05 + hydroplane * 0.06);
+      const gripLambda = Math.max(3.2, 9.2 - wetFactor * 3.4 - snowFactor * 3.2 - offRoadFactor * 1.8 - hydroplane * 2.2);
       this.lateralSpeed = THREE.MathUtils.damp(this.lateralSpeed, targetSlip, gripLambda, delta);
 
-      const targetPitch = THREE.MathUtils.clamp(netLongAccel * 0.0022, -0.045, 0.045);
-      const targetRoll = THREE.MathUtils.clamp(-centripetal * 0.0032, -0.06, 0.06);
-      this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, 8, delta);
-      this.roll = THREE.MathUtils.damp(this.roll, targetRoll, 8, delta);
-
       this.distanceTraveled += absSpeed * delta;
-      const roadWave =
+      const speedNorm = THREE.MathUtils.clamp(absSpeed / 25, 0, 1);
+      const asphaltWave =
         (Math.sin(this.distanceTraveled * 0.16) * 0.012 +
           Math.sin(this.distanceTraveled * 0.43) * 0.005) *
-        THREE.MathUtils.clamp(absSpeed / 25, 0, 1);
-      this.suspensionHeave = THREE.MathUtils.damp(this.suspensionHeave, roadWave, 14, delta);
+        speedNorm;
+      const offRoadBump =
+        offRoadFactor *
+        (Math.sin(this.distanceTraveled * 0.65) * 0.026 +
+          Math.sin(this.distanceTraveled * 1.45) * 0.014) *
+        speedNorm;
+      const offRoadRoll =
+        offRoadFactor * Math.sin(this.distanceTraveled * 0.85) * 0.014 * speedNorm;
+
+      const targetHeave = asphaltWave + offRoadBump;
+      const targetPitch = THREE.MathUtils.clamp(netLongAccel * 0.0024, -0.052, 0.052);
+      const targetRoll = THREE.MathUtils.clamp(-centripetal * 0.0034 + offRoadRoll, -0.068, 0.068);
+
+      // Second-order spring-damper chassis suspension
+      this.heaveVel += ((targetHeave - this.suspensionHeave) * 145 - this.heaveVel * 18) * delta;
+      this.suspensionHeave = THREE.MathUtils.clamp(this.suspensionHeave + this.heaveVel * delta, -0.22, 0.18);
+
+      this.pitchVel += ((targetPitch - this.pitch) * 110 - this.pitchVel * 15) * delta;
+      this.pitch += this.pitchVel * delta;
+
+      this.rollVel += ((targetRoll - this.roll) * 115 - this.rollVel * 15.5) * delta;
+      this.roll += this.rollVel * delta;
     } else {
       const yawRate = this.steerAngle * (0.58 + 0.25 * Math.min(1, this.forwardSpeed / 40));
       this.heading += yawRate * delta;
       this.lateralSpeed = THREE.MathUtils.damp(this.lateralSpeed, 0, 5, delta);
 
-      const bankTarget = this.steerAngle * 0.34;
-      this.roll = THREE.MathUtils.damp(this.roll, bankTarget, 4.2, delta);
+      const gustStrength =
+        !options?.autopilotActive && this.flightState === 'flight'
+          ? weather === 'storm'
+            ? 1.0
+            : weather === 'rain'
+              ? 0.4
+              : 0
+          : 0;
+      const gustRoll = gustStrength * Math.sin(elapsed * 1.35) * 0.045;
+      const gustHeave = gustStrength * Math.cos(elapsed * 1.9) * 0.11;
+
+      const bankTarget = this.steerAngle * 0.34 + gustRoll;
+      this.rollVel += ((bankTarget - this.roll) * 65 - this.rollVel * 12) * delta;
+      this.roll += this.rollVel * delta;
 
       if (this.flightState === 'flight') {
         const climbInput = THREE.MathUtils.clamp(
@@ -404,8 +453,9 @@ export class VehiclePhysics {
         );
       }
 
-      const cloudFloat = Math.sin(elapsed * 0.9) * 0.08 + Math.cos(elapsed * 0.47) * 0.05;
-      this.suspensionHeave = THREE.MathUtils.damp(this.suspensionHeave, cloudFloat, 4, delta);
+      const cloudFloat = Math.sin(elapsed * 0.9) * 0.08 + Math.cos(elapsed * 0.47) * 0.05 + gustHeave;
+      this.heaveVel += ((cloudFloat - this.suspensionHeave) * 45 - this.heaveVel * 10) * delta;
+      this.suspensionHeave += this.heaveVel * delta;
     }
 
     if (this.flightState === 'ascending') {
@@ -497,10 +547,13 @@ export class VehiclePhysics {
       this.pitch = THREE.MathUtils.damp(this.pitch, divePitch, 4.5, delta);
 
       if (this.position.y <= 0.08) {
+        const impactVy = this.verticalSpeed;
         this.position.y = 0;
         this.verticalSpeed = 0;
         this.flightState = 'road';
-        this.suspensionHeave = -0.11;
+        this.suspensionHeave = -0.05;
+        this.heaveVel = THREE.MathUtils.clamp(impactVy * 0.14, -2.5, -0.65);
+        this.pitchVel -= 0.28;
       }
     } else {
       this.position.y = 0;
@@ -511,9 +564,14 @@ export class VehiclePhysics {
 
     const sinH = Math.sin(this.heading);
     const cosH = Math.cos(this.heading);
-    this.position.x += (-sinH * this.forwardSpeed + cosH * this.lateralSpeed) * delta;
-    this.position.z += (-cosH * this.forwardSpeed - sinH * this.lateralSpeed) * delta;
+    const fwdX = -sinH;
+    const fwdZ = -cosH;
+    const rightX = cosH;
+    const rightZ = -sinH;
+    this.position.x += (fwdX * this.forwardSpeed + rightX * this.lateralSpeed) * delta;
+    this.position.z += (fwdZ * this.forwardSpeed + rightZ * this.lateralSpeed) * delta;
 
+    // Angle-aware building collision with smooth tangential wall-sliding & suspension impact shock
     const carRadius = 4.2;
     for (let i = 0; i < nearbyBuildings.length; i++) {
       const b = nearbyBuildings[i];
@@ -527,12 +585,36 @@ export class VehiclePhysics {
       if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
         const penX = ex - Math.abs(dx);
         const penZ = ez - Math.abs(dz);
+        let nx = 0;
+        let nz = 0;
         if (penX < penZ) {
-          this.position.x += Math.sign(dx || 1) * penX;
+          nx = Math.sign(dx || 1);
+          this.position.x += nx * penX;
         } else {
-          this.position.z += Math.sign(dz || 1) * penZ;
+          nz = Math.sign(dz || 1);
+          this.position.z += nz * penZ;
         }
-        this.forwardSpeed *= 0.92;
+
+        const vx = fwdX * this.forwardSpeed + rightX * this.lateralSpeed;
+        const vz = fwdZ * this.forwardSpeed + rightZ * this.lateralSpeed;
+        const vDotN = vx * nx + vz * nz;
+        if (vDotN < 0) {
+          const impact = -vDotN;
+          const restitution = impact > 14 ? 0.14 : 0.04;
+          let newVx = vx - (1 + restitution) * vDotN * nx;
+          let newVz = vz - (1 + restitution) * vDotN * nz;
+          // Mild scrape friction proportional to normal impact angle
+          const tangFriction = 1 - THREE.MathUtils.clamp(impact * 0.012, 0.02, 0.18);
+          newVx *= tangFriction;
+          newVz *= tangFriction;
+
+          this.forwardSpeed = newVx * fwdX + newVz * fwdZ;
+          this.lateralSpeed = newVx * rightX + newVz * rightZ;
+          if (impact > 4) {
+            this.heaveVel -= Math.min(1.35, impact * 0.052);
+            this.pitchVel += Math.min(0.42, impact * 0.015);
+          }
+        }
       }
     }
   }
@@ -740,6 +822,9 @@ export class VehiclePhysics {
     this.roll = 0;
     this.verticalSpeed = 0;
     this.lateralSpeed = 0;
+    this.heaveVel = 0;
+    this.pitchVel = 0;
+    this.rollVel = 0;
     this.spaceFactor =
       this.flightState === 'space' || this.flightState === 'orbit'
         ? 1

@@ -165,9 +165,12 @@ export class SkyAtmosphere {
   private starPoints: THREE.Points;
   private starMaterial: THREE.PointsMaterial;
   private lightningFlash = 0;
+  private skyElapsed = 0;
   private planetId: BiomeId = 'coruscant';
+  private readonly canShadow: boolean;
 
   constructor(scene: THREE.Scene, isSoftwareGl: boolean, isLowTierGpu = false) {
+    this.canShadow = !isSoftwareGl && !isLowTierGpu;
     this.skyMaterial = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -184,6 +187,7 @@ export class SkyAtmosphere {
         uSpaceFactor: { value: 0.0 },
         uFlatDome: { value: 0.0 },
         uEarthMoonDir: { value: new THREE.Vector3(-0.4, 0.55, 0.65) },
+        uTime: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -204,7 +208,23 @@ export class SkyAtmosphere {
         uniform float uSpaceFactor;
         uniform float uFlatDome;
         uniform vec3 uEarthMoonDir;
+        uniform float uTime;
         varying vec3 vWorldDir;
+
+        float skyHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float skyNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), u.x),
+            mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
 
         void main() {
           if (uSpaceFactor > 0.992) {
@@ -214,17 +234,31 @@ export class SkyAtmosphere {
           vec3 dir = normalize(vWorldDir);
           float h = dir.y;
 
-          float skyT = pow(clamp(h, 0.0, 1.0), 0.52);
+          float skyT = pow(clamp(h, 0.0, 1.0), 0.48);
           vec3 sky = mix(uHorizon, uZenith, skyT);
+
+          // Horizon atmospheric scattering band
+          float horizonBand = exp(-abs(h) * 8.5);
+          sky += uHorizon * horizonBand * 0.24 * (1.0 - uSpaceFactor);
 
           float lowT = pow(clamp(-h, 0.0, 1.0), 0.45);
           sky = mix(sky, uGroundGlow, lowT);
 
           float atmoVis = 1.0 - uSpaceFactor;
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float sunHalo = pow(sunDot, 10.0) * 0.42 * (1.0 - uOvercast * 0.75) * atmoVis;
+          float sunAureole = pow(sunDot, 5.0) * 0.24 * (1.0 - uOvercast * 0.7) * atmoVis;
+          float sunHalo = pow(sunDot, 14.0) * 0.36 * (1.0 - uOvercast * 0.78) * atmoVis;
           float sunCore = smoothstep(0.9978, 0.9993, sunDot) * (1.0 - uOvercast * 0.85) * (1.0 - uNightFactor * (1.0 - uFlatDome * 0.45) * 0.7) * atmoVis;
-          sky += uSunColor * (sunHalo + sunCore * 2.2);
+          sky += uSunColor * (sunAureole + sunHalo + sunCore * 1.6);
+
+          // Subtle animated upper-atmosphere cirrus wisps above horizon
+          if (h > 0.03 && atmoVis > 0.05) {
+            vec2 cUv = dir.xz / (h + 0.24) * 2.4 + vec2(uTime * 0.014, uTime * 0.007);
+            float wisp = skyNoise(cUv) * 0.65 + skyNoise(cUv * 2.3 - uTime * 0.01) * 0.35;
+            float wispMask = smoothstep(0.56, 0.88, wisp) * smoothstep(0.03, 0.22, h) * (1.0 - smoothstep(0.55, 0.95, h));
+            vec3 wispCol = mix(uHorizon, uSunColor, pow(sunDot, 3.0) * 0.65 + 0.15);
+            sky += wispCol * wispMask * (0.14 + uOvercast * 0.12) * (1.0 - uNightFactor * 0.65) * atmoVis;
+          }
 
           if (uFlatDome > 0.5) {
             // Flat Earth visible Moon & subtle firmament dome lattice overhead
@@ -265,6 +299,13 @@ export class SkyAtmosphere {
 
     const starCount = 900;
     const starPos = new Float32Array(starCount * 3);
+    const starColors = new Float32Array(starCount * 3);
+    const starPalette = [
+      new THREE.Color('#ffffff'),
+      new THREE.Color('#bae6fd'),
+      new THREE.Color('#fde68a'),
+      new THREE.Color('#e2e8f0'),
+    ];
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.05 + Math.random() * 0.95);
@@ -272,13 +313,19 @@ export class SkyAtmosphere {
       starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPos[i * 3 + 1] = r * Math.cos(phi);
       starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+      const sc = starPalette[i % starPalette.length];
+      starColors[i * 3] = sc.r;
+      starColors[i * 3 + 1] = sc.g;
+      starColors[i * 3 + 2] = sc.b;
     }
     const starGeo = new THREE.BufferGeometry();
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    starGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
     this.starMaterial = new THREE.PointsMaterial({
-      color: 0xe2e8f0,
-      size: 3.2,
+      color: 0xffffff,
+      size: 3.3,
       sizeAttenuation: false,
+      vertexColors: true,
       transparent: true,
       opacity: 0.5,
       depthWrite: false,
@@ -288,7 +335,7 @@ export class SkyAtmosphere {
     this.starPoints.frustumCulled = false;
     scene.add(this.starPoints);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff5e0, 2.3);
+    this.sunLight = new THREE.DirectionalLight(0xfff5e0, 1.85);
     this.sunLight.position.set(120, 180, -140);
     if (!isSoftwareGl && !isLowTierGpu) {
       this.sunLight.castShadow = true;
@@ -306,7 +353,7 @@ export class SkyAtmosphere {
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x2a1812, 0.75);
+    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x2a1812, 0.62);
     scene.add(this.hemiLight);
 
     this.fog = new THREE.FogExp2(0x131b30, 0.0014);
@@ -317,10 +364,20 @@ export class SkyAtmosphere {
     this.planetId = id;
   }
 
-  public setQualityScale(quality: number): void {
+  public setQualityScale(quality: number, touchDevice = false): void {
     const q = THREE.MathUtils.clamp(quality, 0, 1);
     const starDrawCount = Math.round(900 * THREE.MathUtils.lerp(0.35, 1.0, q));
     this.starPoints.geometry.setDrawRange(0, starDrawCount);
+    if (this.canShadow) {
+      const targetSize = !touchDevice && q >= 0.78 ? 2048 : 1024;
+      if (this.sunLight.shadow.mapSize.x !== targetSize) {
+        this.sunLight.shadow.mapSize.set(targetSize, targetSize);
+        if (this.sunLight.shadow.map) {
+          this.sunLight.shadow.map.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+    }
   }
 
   public update(
@@ -333,6 +390,7 @@ export class SkyAtmosphere {
     delta: number,
     season: SeasonId = 'summer',
   ): { nightFactor: number; lightning: number } {
+    this.skyElapsed += delta;
     const t = ((timeOfDay % 1) + 1) % 1;
 
     let k0 = KEYFRAMES[0];
@@ -436,6 +494,7 @@ export class SkyAtmosphere {
     this.skyMaterial.uniforms.uOvercast.value = overcast;
     this.skyMaterial.uniforms.uLightning.value = this.lightningFlash;
     this.skyMaterial.uniforms.uSpaceFactor.value = spaceFactor;
+    this.skyMaterial.uniforms.uTime.value = this.skyElapsed;
 
     const atmoStarOpacity =
       THREE.MathUtils.clamp((this.nightFactor - 0.25) * 1.1, 0, 0.85) * (1 - overcast * 0.9);
@@ -447,20 +506,25 @@ export class SkyAtmosphere {
       this.sunLight.target.position.copy(refPos);
       this.sunLight.target.updateMatrixWorld();
       this.sunLight.color.set('#fff7ed');
-      this.sunLight.intensity = THREE.MathUtils.lerp(1.4, 2.2, spaceFactor);
+      this.sunLight.intensity = THREE.MathUtils.lerp(1.25, 1.85, spaceFactor);
     } else {
       _lightDir.copy(this.sunDir);
       if (_lightDir.y < 0.12) {
         _lightDir.set(-0.55, 0.45, -0.7).normalize();
       }
-      this.sunLight.position.copy(refPos).addScaledVector(_lightDir, 220);
-      this.sunLight.target.position.copy(refPos);
+      // Texel-snap shadow center in world XZ to prevent shadow edge swimming while moving
+      const shadowSnap = 200 / Math.max(512, this.sunLight.shadow.mapSize.x || 1024);
+      const sx = Math.round(refPos.x / shadowSnap) * shadowSnap;
+      const sy = Math.round(refPos.y / shadowSnap) * shadowSnap;
+      const sz = Math.round(refPos.z / shadowSnap) * shadowSnap;
+      this.sunLight.target.position.set(sx, sy, sz);
+      this.sunLight.position.set(sx, sy, sz).addScaledVector(_lightDir, 220);
       this.sunLight.target.updateMatrixWorld();
 
       this.sunLight.color.copy(_sunColor);
       const baseSunIntensity =
-        this.nightFactor > 0.7 ? 0.7 : THREE.MathUtils.lerp(2.65, 0.88, this.nightFactor);
-      this.sunLight.intensity = baseSunIntensity * (1 - overcast * 0.55) + this.lightningFlash * 1.8;
+        this.nightFactor > 0.7 ? 0.56 : THREE.MathUtils.lerp(1.9, 0.72, this.nightFactor);
+      this.sunLight.intensity = baseSunIntensity * (1 - overcast * 0.55) + this.lightningFlash * 1.45;
     }
 
     this.hemiLight.color
@@ -470,9 +534,9 @@ export class SkyAtmosphere {
       .lerp(_planetHorizonTint, pTint.tintStrength * 0.35);
     this.hemiLight.groundColor.copy(k0.p.hemiGround).lerp(k1.p.hemiGround, alpha);
     this.hemiLight.intensity =
-      (THREE.MathUtils.lerp(0.95, 0.42, this.nightFactor) +
-        dayAmount * 0.1 +
-        this.lightningFlash * 0.5) *
+      (THREE.MathUtils.lerp(0.66, 0.34, this.nightFactor) +
+        dayAmount * 0.06 +
+        this.lightningFlash * 0.4) *
       (1 - spaceFactor * 0.45);
 
     const baseFog =

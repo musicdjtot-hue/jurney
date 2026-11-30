@@ -10,6 +10,7 @@ import type {
   SeasonId,
   SeasonSetting,
   TimePreset,
+  VehicleCustomization,
   VehicleFlightState,
   VehicleTypeId,
   WeatherMode,
@@ -127,6 +128,7 @@ export interface GameSaveData {
   rvWindowTinted?: boolean;
   rvSunroofOpen?: boolean;
   companionLocation?: CompanionLocation;
+  vehicleCustom?: Partial<VehicleCustomization>;
   visitedPlanets: PlanetId[];
   visitedSpecialSpots: string[];
   discoveredCloudLayer: boolean;

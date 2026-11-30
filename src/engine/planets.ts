@@ -877,12 +877,15 @@ function createAtmosphereHaloMaterial(colorHex: string): THREE.ShaderMaterial {
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
       uOpacity: { value: 1.0 },
+      uSunDir: { value: new THREE.Vector3(0.55, 0.4, 0.72) },
     },
     vertexShader: `
       varying vec3 vNormal;
+      varying vec3 vWorldNormal;
       varying vec3 vViewPos;
       void main() {
         vNormal = normalize(normalMatrix * normal);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         vViewPos = -mv.xyz;
         gl_Position = projectionMatrix * mv;
@@ -891,12 +894,16 @@ function createAtmosphereHaloMaterial(colorHex: string): THREE.ShaderMaterial {
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uOpacity;
+      uniform vec3 uSunDir;
       varying vec3 vNormal;
+      varying vec3 vWorldNormal;
       varying vec3 vViewPos;
       void main() {
         vec3 viewDir = normalize(vViewPos);
-        float rim = pow(clamp(0.75 + dot(vNormal, viewDir), 0.0, 1.0), 3.2);
-        gl_FragColor = vec4(uColor, rim * 0.85 * uOpacity);
+        float rim = pow(clamp(0.76 + dot(vNormal, viewDir), 0.0, 1.0), 3.1);
+        float daySide = smoothstep(-0.38, 0.65, dot(normalize(vWorldNormal), normalize(uSunDir)));
+        float scatter = mix(0.28, 1.15, daySide);
+        gl_FragColor = vec4(uColor * scatter, rim * 0.88 * uOpacity);
       }
     `,
   });
