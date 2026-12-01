@@ -136,6 +136,7 @@ interface TouchControlsProps {
   onStartQuestAutopilot: (questId?: string) => void;
   onToggleCabinTint: () => void;
   onToggleCabinRoofLight: () => void;
+  onToggleCabinHeadlights: () => void;
   onToggleCabinSeatsRecline: () => void;
   onToggleCabinMonitor: () => void;
   onToggleCabinAudio: () => void;
@@ -344,6 +345,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onStartQuestAutopilot,
   onToggleCabinTint,
   onToggleCabinRoofLight,
+  onToggleCabinHeadlights,
   onToggleCabinSeatsRecline,
   onToggleCabinMonitor,
   onToggleCabinAudio,
@@ -424,7 +426,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const inOrbitMode = snapshot.inOrbitMode && !isWalking;
   const inDeepSpace = snapshot.inSpace && !isWalking;
   const inAnySpace = inDeepSpace || inOrbitMode;
-  const showVerticalArrows = (isAir || inAnySpace) && !inRvCabin && !insideInterior;
+  const showVerticalArrows =
+    (isAir ||
+      inAnySpace ||
+      (!isWalking && (Boolean(snapshot.inWaterZone) || Boolean(snapshot.isUnderwater)))) &&
+    !inRvCabin &&
+    !insideInterior;
   const boostActive = snapshot.boostRemainingSec > 0;
   const boostPct = Math.min(100, Math.max(0, (snapshot.boostRemainingSec / 4) * 100));
   const cafeMenu = getCafeMenu(snapshot.biomeId);
@@ -1675,6 +1682,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 <span className="font-mono-tabular font-semibold text-cyan-200">
                   Орбита · {snapshot.altitudeM} м
                 </span>
+              ) : snapshot.isUnderwater ? (
+                <span className="font-mono-tabular font-semibold text-cyan-200">
+                  Глубина {snapshot.underwaterDepthM ?? Math.abs(snapshot.altitudeM)} м
+                </span>
               ) : (
                 <span className="font-mono-tabular font-semibold">{snapshot.altitudeM} м</span>
               )}
@@ -1688,6 +1699,30 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   +{snapshot.cabinTempC}°C
                 </span>
               )}
+              {!isWalking && !inAnySpace && (snapshot.turnSignalLeft || snapshot.turnSignalRight) && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 border border-amber-400/65 text-[11px] font-semibold text-amber-200 inline-flex items-center gap-0.5">
+                  {snapshot.turnSignalLeft && <ChevronLeft className="w-3.5 h-3.5 text-amber-300" />}
+                  {snapshot.turnSignalRight && <ChevronRight className="w-3.5 h-3.5 text-amber-300" />}
+                </span>
+              )}
+              {snapshot.isAtBeach && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/45 text-[11px] font-medium text-amber-200">
+                  Пляж · Вечное лето
+                </span>
+              )}
+              {snapshot.isUnderwater ? (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/25 border border-cyan-400/50 text-[11px] font-medium text-cyan-100">
+                  Под водой
+                </span>
+              ) : snapshot.isSwimming ? (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-400/45 text-[11px] font-medium text-cyan-200">
+                  Плавание
+                </span>
+              ) : snapshot.inWaterZone && !isWalking && !isAir ? (
+                <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/45 text-[11px] font-medium text-sky-200">
+                  Над водой
+                </span>
+              ) : null}
               {snapshot.insideHangarName && (
                 <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-[11px] font-medium text-sky-200">
                   Под крышей · {snapshot.insideHangarName}
@@ -1830,6 +1865,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   : cabinOpen ||
                     snapshot.cabinTintDark ||
                     snapshot.cabinRoofLight ||
+                    snapshot.cabinHeadlightsOn ||
                     snapshot.cabinSeatsReclined ||
                     snapshot.cabinMonitorOpen ||
                     snapshot.cabinAudioOn
@@ -1969,6 +2005,24 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 <div className="text-xs font-semibold">Свет на крыше</div>
                 <div className="text-[10px] text-slate-400">
                   {snapshot.cabinRoofLight ? 'Включён в салоне' : 'Выключен'}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleCabinHeadlights}
+              className={`min-h-[52px] px-3 py-2 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                snapshot.cabinHeadlightsOn
+                  ? 'bg-sky-500/30 border-sky-300 text-white shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+                  : 'bg-black/45 border-white/12 text-slate-200 hover:bg-white/5'
+              }`}
+            >
+              <Sun className={`w-4 h-4 shrink-0 ${snapshot.cabinHeadlightsOn ? 'text-sky-200' : 'text-slate-400'}`} />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold">Передние фары</div>
+                <div className="text-[10px] text-slate-400">
+                  {snapshot.cabinHeadlightsOn ? 'Дальний свет включён' : 'Выключены'}
                 </div>
               </div>
             </button>
@@ -4034,7 +4088,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                               ? 'bg-sky-500/35 border-sky-400 text-white'
                               : 'bg-[#090d14]/84 border-white/16 text-slate-200'
                           }`}
-                          aria-label="Снизиться"
+                          aria-label={
+                            snapshot.isUnderwater || (snapshot.inWaterZone && !isAir)
+                              ? 'Погрузиться под воду'
+                              : 'Снизиться'
+                          }
                         >
                           <ArrowDown className="w-4 h-4" />
                         </button>
@@ -4049,7 +4107,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                               ? 'bg-sky-500/35 border-sky-400 text-white'
                               : 'bg-[#090d14]/84 border-white/16 text-slate-200'
                           }`}
-                          aria-label="Подняться выше"
+                          aria-label={
+                            snapshot.isUnderwater || (snapshot.inWaterZone && !isAir)
+                              ? 'Всплыть выше'
+                              : 'Подняться выше'
+                          }
                         >
                           <ArrowUp className="w-4 h-4" />
                         </button>

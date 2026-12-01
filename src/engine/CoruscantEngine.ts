@@ -30,7 +30,13 @@ import {
   type GameSaveData,
 } from './saveSystem';
 import { SkyAtmosphere } from './sky';
-import { CoruscantWorld, getChunkRoadArms, type RooftopClubInfo } from './world';
+import {
+  CoruscantWorld,
+  WATER_SURFACE_Y,
+  getChunkRoadArms,
+  type RooftopClubInfo,
+  type WaterSample,
+} from './world';
 import { RpgCombatSystem } from './rpgCombat';
 import {
   canEquipOnTarget,
@@ -152,12 +158,27 @@ export class CoruscantEngine {
   private readonly canWalkWorld = (wx: number, wz: number) => this.world.canWalkAt(wx, wz);
   private readonly clampInteriorBounds = (pos: THREE.Vector3) =>
     this.interior.clampPlayerPosition(this.interiorMode, pos);
+  private readonly _camWorldPos = new THREE.Vector3();
+  private readonly _probeWater: WaterSample = {
+    inWater: false,
+    waterSurfaceY: WATER_SURFACE_Y,
+    bedY: 0,
+    depth: 0,
+    isBeach: false,
+    waterKind: 'none',
+  };
+  private readonly waterSampleWorld = (wx: number, wz: number, out: WaterSample) =>
+    this.world.fillWaterInfoAt(wx, wz, out);
+  private readonly isBridgeWorld = (wx: number, wz: number) =>
+    this.world.isOverRiverBridge(wx, wz);
   private readonly outdoorPhysicsOpts = {
     holdHands: false,
     engineRunning: true,
     offRoad: false,
     winterSnow: false,
     autopilotActive: false,
+    waterSampleFn: this.waterSampleWorld,
+    isBridgeFn: this.isBridgeWorld,
   };
   private readonly interiorPhysicsOpts = {
     holdHands: false,
@@ -222,7 +243,8 @@ export class CoruscantEngine {
     delta: 0.016,
     elapsed: 0,
   };
-  private headlight: THREE.SpotLight;
+  private headlightLeft: THREE.SpotLight;
+  private headlightRight: THREE.SpotLight;
 
   private clock = new THREE.Clock();
   private rafId = 0;
@@ -254,6 +276,9 @@ export class CoruscantEngine {
   private seasonSetting: SeasonSetting = 'auto';
   private activeSeason: SeasonId = 'summer';
   private seasonTimer = 0;
+  private inBeachMicroclimate = false;
+  private preBeachWeather: WeatherMode = 'clear';
+  private preBeachSeason: SeasonId = 'summer';
   private lastHangarId: string | null = null;
   private lastSkyGateId: string | null = null;
   private lastRoadGateId: string | null = null;
@@ -333,6 +358,10 @@ export class CoruscantEngine {
   };
   private cabinTintDark = false;
   private cabinRoofLight = false;
+  private cabinHeadlightsOn = false;
+  private turnSignalSide: -1 | 0 | 1 = 0;
+  private turnSignalHoldTimer = 0;
+  private prevTurnBlinkLit = false;
   private cabinSeatsReclined = false;
   private cabinMonitorOpen = false;
   private engineRunning = true;
@@ -493,25 +522,43 @@ export class CoruscantEngine {
       const cfg = getPlanetConfig(planetId);
       this.sky.setPlanetId(cfg.biome);
       this.world.setPlanetBiome(cfg, centerX, centerZ);
-      if (this.seasonSetting === 'auto') {
-        const nextSeason: SeasonId =
-          cfg.biome === 'kryos'
-            ? 'winter'
-            : cfg.biome === 'verdant'
-              ? 'spring'
-              : cfg.biome === 'crimson' || cfg.biome === 'amethyst'
-                ? 'autumn'
-                : SEASON_CYCLE[Math.abs(cfg.seed) % SEASON_CYCLE.length];
-        this.activeSeason = nextSeason;
+      const nextAutoSeason: SeasonId =
+        cfg.biome === 'kryos'
+          ? 'winter'
+          : cfg.biome === 'verdant'
+            ? 'spring'
+            : cfg.biome === 'crimson' || cfg.biome === 'amethyst'
+              ? 'autumn'
+              : SEASON_CYCLE[Math.abs(cfg.seed) % SEASON_CYCLE.length];
+      const baseSeason: SeasonId =
+        this.seasonSetting === 'auto' ? nextAutoSeason : this.seasonSetting;
+      const pool = this.getSeasonalWeatherPool(cfg.biome, baseSeason);
+      const baseWeather: WeatherMode =
+        this.weatherSetting === 'auto' ? pool[0] : this.weatherSetting;
+      this.preBeachSeason = baseSeason;
+      this.preBeachWeather = baseWeather;
+
+      if (this.world.isAtBeach(centerX, centerZ)) {
+        this.inBeachMicroclimate = true;
+        this.activeSeason = 'summer';
         this.seasonTimer = 0;
-        this.world.setSeason(nextSeason);
-      }
-      if (this.weatherSetting === 'auto') {
-        const pool = this.getSeasonalWeatherPool(cfg.biome, this.activeSeason);
-        this.weatherIndex = 0;
-        this.activeWeather = pool[0];
+        this.world.setSeason('summer');
+        this.activeWeather = 'clear';
         this.weatherTimer = 0;
-        this.weatherBlend = 0.25;
+        this.weatherBlend = 1;
+      } else {
+        this.inBeachMicroclimate = false;
+        if (this.seasonSetting === 'auto') {
+          this.activeSeason = nextAutoSeason;
+          this.seasonTimer = 0;
+          this.world.setSeason(nextAutoSeason);
+        }
+        if (this.weatherSetting === 'auto') {
+          this.weatherIndex = 0;
+          this.activeWeather = pool[0];
+          this.weatherTimer = 0;
+          this.weatherBlend = 0.25;
+        }
       }
       this.policeDispatchTimer = 0;
       this.roadsideChat = null;
@@ -523,11 +570,17 @@ export class CoruscantEngine {
     this.camera.position.set(-0.42, 1.13, 0.08);
     this.vehicleGroup.add(this.camera);
 
-    this.headlight = new THREE.SpotLight(0xe0f2fe, 4.5, 160, Math.PI / 5, 0.45, 1.3);
-    this.headlight.position.set(0, 0.72, -1.8);
-    this.headlight.target.position.set(0, -1.5, -36);
-    this.vehicleGroup.add(this.headlight);
-    this.vehicleGroup.add(this.headlight.target);
+    this.headlightLeft = new THREE.SpotLight(0xe0f2fe, 0, 135, Math.PI / 5, 0.52, 0.85);
+    this.headlightLeft.position.set(-0.62, 0.54, -2.48);
+    this.headlightLeft.target.position.set(-0.62, -1.5, -40);
+    this.vehicleGroup.add(this.headlightLeft);
+    this.vehicleGroup.add(this.headlightLeft.target);
+
+    this.headlightRight = new THREE.SpotLight(0xe0f2fe, 0, 135, Math.PI / 5, 0.52, 0.85);
+    this.headlightRight.position.set(0.62, 0.54, -2.48);
+    this.headlightRight.target.position.set(0.62, -1.5, -40);
+    this.vehicleGroup.add(this.headlightRight);
+    this.vehicleGroup.add(this.headlightRight.target);
 
     this.scene.add(this.vehicleGroup);
     this.scene.add(this.walkerGroup);
@@ -541,7 +594,8 @@ export class CoruscantEngine {
     } else {
       this.syncRpgAppearance();
       this.cockpit.applyCustomization(this.vehicleCustom);
-      this.headlight.color.set(this.vehicleCustom.headlightColor);
+      this.headlightLeft.color.set(this.vehicleCustom.headlightColor);
+      this.headlightRight.color.set(this.vehicleCustom.headlightColor);
     }
 
     if (!this.isSoftwareGl) {
@@ -1102,6 +1156,15 @@ export class CoruscantEngine {
     this.saveGame(false);
   }
 
+  public toggleCabinHeadlights(): void {
+    this.cabinHeadlightsOn = !this.cabinHeadlightsOn;
+    this.quests.showToast(
+      this.cabinHeadlightsOn ? 'Передние фары включены' : 'Передние фары выключены',
+      2.2,
+    );
+    this.saveGame(false);
+  }
+
   public toggleCabinSeatsRecline(): void {
     this.cabinSeatsReclined = !this.cabinSeatsReclined;
     this.quests.showToast(
@@ -1227,14 +1290,16 @@ export class CoruscantEngine {
       ...partial,
     };
     this.cockpit.applyCustomization(this.vehicleCustom);
-    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.headlightLeft.color.set(this.vehicleCustom.headlightColor);
+    this.headlightRight.color.set(this.vehicleCustom.headlightColor);
     this.saveGame(false);
   }
 
   public resetVehicleCustomization(): void {
     this.vehicleCustom = { ...DEFAULT_VEHICLE_CUSTOMIZATION };
     this.cockpit.applyCustomization(this.vehicleCustom);
-    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.headlightLeft.color.set(this.vehicleCustom.headlightColor);
+    this.headlightRight.color.set(this.vehicleCustom.headlightColor);
     this.quests.showToast('Внешний вид авто сброшен к стандартному', 2.4);
     this.saveGame(false);
   }
@@ -1650,6 +1715,7 @@ export class CoruscantEngine {
       questPool: qState.questPool,
       cabinTintDark: this.cabinTintDark,
       cabinRoofLight: this.cabinRoofLight,
+      cabinHeadlightsOn: this.cabinHeadlightsOn,
       cabinSeatsReclined: this.cabinSeatsReclined,
       cabinMonitorOpen: this.cabinMonitorOpen,
       engineRunning: this.engineRunning,
@@ -1741,11 +1807,16 @@ export class CoruscantEngine {
     this.rvSunroofOpen = false;
     this.vehicleCustom = { ...DEFAULT_VEHICLE_CUSTOMIZATION };
     this.cockpit.applyCustomization(this.vehicleCustom);
-    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.headlightLeft.color.set(this.vehicleCustom.headlightColor);
+    this.headlightRight.color.set(this.vehicleCustom.headlightColor);
     this.companionLocation = 'cab';
     this.rvCompActivity = null;
     this.cabinTintDark = false;
     this.cabinRoofLight = false;
+    this.cabinHeadlightsOn = false;
+    this.turnSignalSide = 0;
+    this.turnSignalHoldTimer = 0;
+    this.prevTurnBlinkLit = false;
     this.cabinSeatsReclined = false;
     this.cabinMonitorOpen = false;
     this.engineRunning = true;
@@ -1825,6 +1896,10 @@ export class CoruscantEngine {
     this.passengerFarewellTimer = 0;
     this.cabinTintDark = Boolean(save.cabinTintDark);
     this.cabinRoofLight = Boolean(save.cabinRoofLight);
+    this.cabinHeadlightsOn = Boolean(save.cabinHeadlightsOn);
+    this.turnSignalSide = 0;
+    this.turnSignalHoldTimer = 0;
+    this.prevTurnBlinkLit = false;
     this.cabinSeatsReclined = Boolean(save.cabinSeatsReclined);
     this.cabinMonitorOpen = Boolean(save.cabinMonitorOpen);
     this.engineRunning = save.engineRunning ?? true;
@@ -1840,7 +1915,8 @@ export class CoruscantEngine {
       ...(save.vehicleCustom ?? {}),
     };
     this.cockpit.applyCustomization(this.vehicleCustom);
-    this.headlight.color.set(this.vehicleCustom.headlightColor);
+    this.headlightLeft.color.set(this.vehicleCustom.headlightColor);
+    this.headlightRight.color.set(this.vehicleCustom.headlightColor);
     this.companionLocation = save.companionLocation ?? 'cab';
     this.hasCompanion = save.hasCompanion ?? true;
     this.timePreset = save.timePreset ?? 'auto';
@@ -1849,6 +1925,9 @@ export class CoruscantEngine {
     this.activeWeather = save.activeWeather ?? 'clear';
     this.seasonSetting = save.seasonSetting ?? 'auto';
     this.activeSeason = save.activeSeason ?? 'summer';
+    this.inBeachMicroclimate = false;
+    this.preBeachWeather = this.activeWeather;
+    this.preBeachSeason = this.activeSeason;
     this.quests.importSaveState(save);
     this.physics.applySaveState(save);
     this.rpgCombat.clearPlanetMonster();
@@ -2119,6 +2198,24 @@ export class CoruscantEngine {
     this.isInRvCabin = false;
     this.rvCustomizing = false;
     this.rvPose = 'stand';
+    const exitW = this.world.fillWaterInfoAt(
+      this.physics.position.x,
+      this.physics.position.z,
+      this._probeWater,
+    );
+    const onExitBridge = this.world.isOverRiverBridge(
+      this.physics.position.x,
+      this.physics.position.z,
+    );
+    const surfaceFloorY =
+      !onExitBridge && exitW.inWater
+        ? exitW.depth >= 1.08
+          ? WATER_SURFACE_Y - 1.08
+          : exitW.bedY
+        : !onExitBridge && exitW.isBeach
+          ? exitW.bedY
+          : 0;
+
     const exited = rooftopClub
       ? this.physics.exitVehicle({
           allowHoverExit: true,
@@ -2131,8 +2228,8 @@ export class CoruscantEngine {
           },
         })
       : lowHoverExit
-        ? this.physics.exitVehicle({ allowHoverExit: true, floorY: 0 })
-        : this.physics.exitVehicle();
+        ? this.physics.exitVehicle({ allowHoverExit: true, floorY: surfaceFloorY })
+        : this.physics.exitVehicle({ floorY: surfaceFloorY });
     if (!exited) return;
 
     this.audio.playDoorLatch(true);
@@ -2152,6 +2249,8 @@ export class CoruscantEngine {
         `Вы на крыше: ${rooftopClub.name} · Автодом парит рядом`,
         3.4,
       );
+    } else if (!onExitBridge && exitW.inWater && exitW.depth >= 1.08) {
+      this.quests.showToast('Вы вошли в воду · Можно плавать с компаньоншей!', 3.2);
     } else if (lowHoverExit) {
       this.quests.showToast('Вы вышли из парящего автодома · Он ждёт рядом в воздухе', 3.2);
     }
@@ -2632,14 +2731,29 @@ export class CoruscantEngine {
   public setWeatherSetting(setting: WeatherSetting): void {
     this.weatherSetting = setting;
     if (setting !== 'auto') {
-      this.activeWeather = setting;
-      this.weatherBlend = 0.35;
+      if (this.inBeachMicroclimate) {
+        this.preBeachWeather = setting;
+      } else {
+        this.activeWeather = setting;
+        this.weatherBlend = 0.35;
+      }
     }
   }
 
   public setSeasonSetting(setting: SeasonSetting): void {
     this.seasonSetting = setting;
     if (setting !== 'auto') {
+      if (this.inBeachMicroclimate) {
+        this.preBeachSeason = setting;
+        if (this.weatherSetting === 'auto') {
+          if (setting === 'winter' && (this.preBeachWeather === 'rain' || this.preBeachWeather === 'storm')) {
+            this.preBeachWeather = 'snow';
+          } else if (setting === 'summer' && this.preBeachWeather === 'snow') {
+            this.preBeachWeather = 'clear';
+          }
+        }
+        return;
+      }
       this.activeSeason = setting;
       this.world.setSeason(setting);
       if (this.weatherSetting === 'auto') {
@@ -2913,29 +3027,87 @@ export class CoruscantEngine {
       }
     }
 
+    const insideInterior = this.interiorMode !== 'none';
+    const isWalking = this.physics.isWalking;
+    const inSpace = this.physics.flightState === 'space';
+    const inOrbitMode = this.physics.flightState === 'orbit';
+    const inSpaceView = inSpace || inOrbitMode;
+
     const activeCfg = getPlanetConfig(this.physics.activePlanetId);
-    if (this.seasonSetting === 'auto' && this.physics.flightState !== 'space') {
-      this.seasonTimer += delta;
-      if (this.seasonTimer > 58) {
-        this.seasonTimer = 0;
-        const idx = (SEASON_CYCLE.indexOf(this.activeSeason) + 1) % SEASON_CYCLE.length;
-        this.activeSeason = SEASON_CYCLE[idx];
-        this.world.setSeason(this.activeSeason);
-        this.quests.showToast(`Смена сезона: ${SEASON_LABELS[this.activeSeason]}`, 3.2);
+    const refBeachPos = insideInterior
+      ? this.savedOutdoorWalkPos
+      : isWalking
+        ? this.physics.walkerPos
+        : this.physics.position;
+    const atBeachNow =
+      !insideInterior &&
+      !inSpaceView &&
+      this.physics.position.y < 140 &&
+      this.world.isAtBeach(refBeachPos.x, refBeachPos.z);
+
+    if (atBeachNow && !this.inBeachMicroclimate) {
+      this.preBeachWeather = this.activeWeather;
+      this.preBeachSeason = this.activeSeason;
+      this.inBeachMicroclimate = true;
+      this.activeSeason = 'summer';
+      this.activeWeather = 'clear';
+      this.weatherBlend = 1;
+      this.world.setSeason('summer');
+      this.quests.showToast('Пляжный курорт · Всегда солнечно и лето', 3.0);
+    } else if (!atBeachNow && this.inBeachMicroclimate) {
+      this.inBeachMicroclimate = false;
+      const restoredSeason: SeasonId =
+        this.seasonSetting === 'auto' ? this.preBeachSeason : this.seasonSetting;
+      this.activeSeason = restoredSeason;
+      this.world.setSeason(restoredSeason);
+      let restoredWeather: WeatherMode =
+        this.weatherSetting === 'auto' ? this.preBeachWeather : this.weatherSetting;
+      if (this.weatherSetting === 'auto') {
+        if (
+          (restoredSeason === 'winter' || activeCfg.biome === 'kryos') &&
+          (restoredWeather === 'rain' || restoredWeather === 'storm')
+        ) {
+          restoredWeather = 'snow';
+        } else if (restoredSeason === 'summer' && restoredWeather === 'snow') {
+          restoredWeather = 'clear';
+        }
       }
+      this.activeWeather = restoredWeather;
+      this.weatherBlend = 0.25;
+      this.quests.showToast('Вы выехали за пределы пляжа · Погода и сезон восстановлены', 3.0);
     }
 
-    if (this.weatherSetting === 'auto') {
-      this.weatherTimer += delta;
-      if (this.weatherTimer > 32) {
-        this.weatherTimer = 0;
-        const pool = this.getSeasonalWeatherPool(activeCfg.biome, this.activeSeason);
-        this.weatherIndex = (this.weatherIndex + 1) % pool.length;
-        this.activeWeather = pool[this.weatherIndex];
-        this.weatherBlend = 0;
+    if (this.inBeachMicroclimate) {
+      if (this.activeSeason !== 'summer') {
+        this.activeSeason = 'summer';
+        this.world.setSeason('summer');
       }
+      this.activeWeather = 'clear';
+      this.weatherBlend = 1;
+    } else {
+      if (this.seasonSetting === 'auto' && this.physics.flightState !== 'space') {
+        this.seasonTimer += delta;
+        if (this.seasonTimer > 58) {
+          this.seasonTimer = 0;
+          const idx = (SEASON_CYCLE.indexOf(this.activeSeason) + 1) % SEASON_CYCLE.length;
+          this.activeSeason = SEASON_CYCLE[idx];
+          this.world.setSeason(this.activeSeason);
+          this.quests.showToast(`Смена сезона: ${SEASON_LABELS[this.activeSeason]}`, 3.2);
+        }
+      }
+
+      if (this.weatherSetting === 'auto') {
+        this.weatherTimer += delta;
+        if (this.weatherTimer > 32) {
+          this.weatherTimer = 0;
+          const pool = this.getSeasonalWeatherPool(activeCfg.biome, this.activeSeason);
+          this.weatherIndex = (this.weatherIndex + 1) % pool.length;
+          this.activeWeather = pool[this.weatherIndex];
+          this.weatherBlend = 0;
+        }
+      }
+      this.weatherBlend = Math.min(1, this.weatherBlend + delta * 0.35);
     }
-    this.weatherBlend = Math.min(1, this.weatherBlend + delta * 0.35);
 
     if (this.serbosDialogTimer > 0) {
       this.serbosDialogTimer = Math.max(0, this.serbosDialogTimer - delta);
@@ -2943,12 +3115,6 @@ export class CoruscantEngine {
         this.serbosDialogLine = null;
       }
     }
-
-    const insideInterior = this.interiorMode !== 'none';
-    const isWalking = this.physics.isWalking;
-    const inSpace = this.physics.flightState === 'space';
-    const inOrbitMode = this.physics.flightState === 'orbit';
-    const inSpaceView = inSpace || inOrbitMode;
 
     if (isWalking && !insideInterior && !this.isInRvCabin && !inSpaceView) {
       this.walkStreakSec += delta;
@@ -3691,7 +3857,9 @@ export class CoruscantEngine {
         ? 'lie'
         : insideInterior && this.interiorPose === 'sit'
           ? 'sit'
-          : 'walk';
+          : !insideInterior && this.physics.companionIsSwimming
+            ? 'swim'
+            : 'walk';
 
     let companionDefending = false;
     if (
@@ -3699,7 +3867,8 @@ export class CoruscantEngine {
       isWalking &&
       !insideInterior &&
       !this.isInRvCabin &&
-      !inSpaceView
+      !inSpaceView &&
+      !this.physics.isSwimming
     ) {
       const threat = this.rpgCombat.getNearestHostileThreat(
         this.physics.companionPos.x,
@@ -3734,7 +3903,14 @@ export class CoruscantEngine {
           this.companionAttackCooldown = 0.72;
           const compStats = computeRpgStats(this.companionEquipped);
           const compDmg = Math.max(20, compStats.attackDmg);
-          this.audio.playSaberSwing(true);
+          if (this.companionEquipped.weapon) {
+            this.audio.playSaberSwing(
+              this.companionEquipped.weapon.rarity === 'legendary' ||
+                this.companionEquipped.weapon.rarity === 'mythic',
+            );
+          } else {
+            this.audio.playPunchHit();
+          }
           this.rpgCombat.damageThreatAt(threat.x, threat.z, 2.6, compDmg, {
             onPlayerDamaged: () => {},
             onEnemyDefeated: this.handleEnemyDefeated,
@@ -3781,6 +3957,18 @@ export class CoruscantEngine {
         ? this.physics.walkerPos
         : refPos;
 
+    this.camera.getWorldPosition(this._camWorldPos);
+    const camWater =
+      !insideInterior && !inSpaceView
+        ? this.world.fillWaterInfoAt(this._camWorldPos.x, this._camWorldPos.z, this._probeWater)
+        : null;
+    const camSubmersion =
+      camWater?.inWater &&
+      !this.world.isOverRiverBridge(this._camWorldPos.x, this._camWorldPos.z) &&
+      this._camWorldPos.y < WATER_SURFACE_Y
+        ? THREE.MathUtils.clamp((WATER_SURFACE_Y - this._camWorldPos.y) / 1.2, 0, 1)
+        : 0;
+
     const { nightFactor, lightning } = this.sky.update(
       this.timeOfDay,
       this.activeWeather,
@@ -3790,6 +3978,7 @@ export class CoruscantEngine {
       this.physics.spaceFactor,
       delta,
       this.activeSeason,
+      camSubmersion,
     );
 
     let targetTintBlock = 0;
@@ -3853,15 +4042,50 @@ export class CoruscantEngine {
       this.lastRoadGateId = null;
     }
 
-    const roadGlowMask =
-      inSpaceView || insideInterior ? 0 : THREE.MathUtils.clamp(1 - this.physics.position.y / 25, 0, 1);
-    const stormHeadlight =
-      this.activeWeather === 'storm' || this.activeWeather === 'rain' || this.activeWeather === 'snow'
-        ? 0.55
-        : 0;
-    this.headlight.intensity =
-      Math.max(nightFactor, stormHeadlight) * 5.2 * roadGlowMask * (1 - this.currentTintAttenuation * 0.75);
-    this.headlight.visible = this.headlight.intensity > 0.03;
+    const underwaterGlow = this.physics.isUnderwater || camSubmersion > 0.1;
+    const beamMask = inSpaceView || insideInterior ? 0 : 1;
+    const headlightTargetIntensity =
+      beamMask === 0
+        ? 0
+        : this.cabinHeadlightsOn
+          ? 92
+          : underwaterGlow
+            ? 26
+            : 0;
+    this.headlightLeft.intensity = headlightTargetIntensity;
+    this.headlightRight.intensity = headlightTargetIntensity;
+    this.headlightLeft.visible = headlightTargetIntensity > 0.05;
+    this.headlightRight.visible = headlightTargetIntensity > 0.05;
+
+    const steeringActive = !insideInterior && !isWalking && !inSpaceView;
+    const rawSteerAngle = steeringActive ? this.physics.steerAngle : 0;
+    if (!steeringActive) {
+      this.turnSignalSide = 0;
+      this.turnSignalHoldTimer = 0;
+    } else if (rawSteerAngle > 0.095) {
+      this.turnSignalSide = -1;
+      this.turnSignalHoldTimer = 0.3;
+    } else if (rawSteerAngle < -0.095) {
+      this.turnSignalSide = 1;
+      this.turnSignalHoldTimer = 0.3;
+    } else if (this.turnSignalHoldTimer > 0) {
+      this.turnSignalHoldTimer = Math.max(0, this.turnSignalHoldTimer - delta);
+      if (this.turnSignalHoldTimer === 0) {
+        this.turnSignalSide = 0;
+      }
+    } else {
+      this.turnSignalSide = 0;
+    }
+    const turnBlinkPulse = this.turnSignalSide !== 0 && Math.floor(elapsed * 2.75) % 2 === 0;
+    const turnSignalLeftLit = this.turnSignalSide === -1 && turnBlinkPulse;
+    const turnSignalRightLit = this.turnSignalSide === 1 && turnBlinkPulse;
+    const anyTurnLit = turnSignalLeftLit || turnSignalRightLit;
+    if (anyTurnLit !== this.prevTurnBlinkLit) {
+      this.prevTurnBlinkLit = anyTurnLit;
+      if (steeringActive && !this.isInRvCabin) {
+        this.audio.playTurnSignalTick(anyTurnLit);
+      }
+    }
 
     const sinH = Math.sin(this.physics.heading);
     const cosH = Math.cos(this.physics.heading);
@@ -3894,6 +4118,7 @@ export class CoruscantEngine {
       this.physics.position,
       this.physics.heading,
       this.sky.sunDir,
+      this.physics.isUnderwater || camSubmersion > 0.25,
     );
     if (knockedPeds > 0) {
       this.quests.onPedestrianHit(knockedPeds);
@@ -3990,6 +4215,8 @@ export class CoruscantEngine {
       !this.isInRvCabin &&
       !inSpaceView &&
       this.physics.flightState === 'road' &&
+      !this.physics.isOverWater &&
+      !this.physics.isUnderwater &&
       speedKmhHover < 3.0 &&
       !this.cabinTintDark &&
       !this.rvWindowTinted &&
@@ -4208,6 +4435,9 @@ export class CoruscantEngine {
         {
           cabinTintDark: this.cabinTintDark,
           cabinRoofLight: this.cabinRoofLight,
+          cabinHeadlightsOn: this.cabinHeadlightsOn,
+          turnSignalLeftLit,
+          turnSignalRightLit,
           cabinSeatsReclined: this.cabinSeatsReclined,
           cabinMonitorOpen: this.cabinMonitorOpen,
           leftWindowOpen: this.leftWindowOpen,
@@ -4226,6 +4456,11 @@ export class CoruscantEngine {
       );
     }
 
+    const activeWater =
+      !insideInterior && !inSpaceView
+        ? this.world.fillWaterInfoAt(activePos.x, activePos.z, this._probeWater)
+        : null;
+
     this.audioInput.mode = this.isInRvCabin
       ? 'rv'
       : inSpace
@@ -4237,7 +4472,11 @@ export class CoruscantEngine {
             : 'road';
     this.audioInput.flightState = this.physics.flightState;
     this.audioInput.speedKmh = speedKmh;
-    this.audioInput.altitudeM = inSpaceView ? 12000 : Math.max(0, this.physics.position.y);
+    this.audioInput.altitudeM = inSpaceView
+      ? 12000
+      : this.physics.isUnderwater
+        ? -this.physics.underwaterDepthM
+        : Math.max(0, this.physics.position.y);
     this.audioInput.zoneType = zoneType;
     this.audioInput.weather = this.activeWeather;
     this.audioInput.weatherBlend = this.weatherBlend;
@@ -4249,6 +4488,25 @@ export class CoruscantEngine {
     this.audioInput.boostActive = boostActive;
     this.audioInput.insideHangar = Boolean(hangarHit);
     this.audioInput.planetBiome = activePlanetCfg.biome;
+    this.audioInput.inWaterZone =
+      !insideInterior &&
+      !inSpaceView &&
+      Boolean(
+        this.physics.isOverWater ||
+          this.physics.isUnderwater ||
+          this.physics.isSwimming ||
+          activeWater?.inWater ||
+          activeWater?.isBeach,
+      );
+    this.audioInput.isUnderwater =
+      !insideInterior && !inSpaceView && (this.physics.isUnderwater || camSubmersion > 0.25);
+    this.audioInput.underwaterDepthM = this.physics.isUnderwater
+      ? this.physics.underwaterDepthM
+      : camSubmersion > 0.25
+        ? Number(Math.max(0.1, WATER_SURFACE_Y - this._camWorldPos.y).toFixed(1))
+        : 0;
+    this.audioInput.isSwimming =
+      !insideInterior && !inSpaceView && isWalking && this.physics.isSwimming;
     this.audioInput.delta = delta;
     this.audioInput.elapsed = elapsed;
     this.audio.update(this.audioInput);
@@ -4447,7 +4705,27 @@ export class CoruscantEngine {
 
       this.onSnapshot({
         speedKmh: Math.round(speedKmh),
-        altitudeM: inSpaceView ? 12000 : Math.max(0, Math.round(this.physics.position.y)),
+        altitudeM: inSpaceView
+          ? 12000
+          : this.physics.isUnderwater
+            ? -Math.max(1, Math.round(this.physics.underwaterDepthM))
+            : Math.max(0, Math.round(this.physics.position.y)),
+        inWaterZone:
+          !insideInterior &&
+          !inSpaceView &&
+          Boolean(
+            this.physics.isOverWater ||
+              this.physics.isUnderwater ||
+              this.physics.isSwimming ||
+              activeWater?.inWater,
+          ),
+        isUnderwater: !insideInterior && !inSpaceView && this.physics.isUnderwater,
+        underwaterDepthM:
+          !insideInterior && !inSpaceView && this.physics.isUnderwater
+            ? Math.round(this.physics.underwaterDepthM)
+            : 0,
+        isSwimming: !insideInterior && !inSpaceView && isWalking && this.physics.isSwimming,
+        isAtBeach: this.inBeachMicroclimate,
         flightState: this.physics.flightState,
         isFlying:
           this.physics.flightState === 'ascending' ||
@@ -4491,7 +4769,11 @@ export class CoruscantEngine {
                 : this.isInRvCabin
                   ? `${activePlanetCfg.name} · Мини-дом на колёсах`
                   : isWalking
-                    ? `${activePlanetCfg.name} · Пешая прогулка`
+                    ? this.physics.isSwimming
+                      ? `${activePlanetCfg.name} · Плавание`
+                      : this.inBeachMicroclimate
+                        ? `${activePlanetCfg.name} · Солнечный пляж`
+                        : `${activePlanetCfg.name} · Пешая прогулка`
                     : this.world.getZoneLabel(this.physics.position),
         headingDeg: Math.round(deg),
         isWalking,
@@ -4549,6 +4831,9 @@ export class CoruscantEngine {
         cabinTempC: 22,
         cabinTintDark: this.cabinTintDark,
         cabinRoofLight: this.cabinRoofLight,
+        cabinHeadlightsOn: this.cabinHeadlightsOn,
+        turnSignalLeft: turnSignalLeftLit,
+        turnSignalRight: turnSignalRightLit,
         cabinSeatsReclined: this.cabinSeatsReclined,
         cabinMonitorOpen: this.cabinMonitorOpen,
         cabinAudioOn: this.audio.isEnabled(),

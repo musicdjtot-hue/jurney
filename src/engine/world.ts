@@ -20,6 +20,9 @@ import type {
 } from '../types/simulation';
 
 export const CHUNK_SIZE = 320;
+export const WATER_SURFACE_Y = -0.42;
+const RIVER_HALF_W = 20;
+const LAKE_OUTER_R = 32;
 const DEFAULT_GRID_RADIUS = 3; // 7x7 chunks = 2240x2240m continuous network
 
 export interface RooftopClubInfo {
@@ -32,19 +35,44 @@ export interface RooftopClubInfo {
   halfD: number;
 }
 
+export interface WaterSample {
+  inWater: boolean;
+  waterSurfaceY: number;
+  bedY: number;
+  depth: number;
+  isBeach: boolean;
+  waterKind: 'none' | 'beach' | 'ocean' | 'river' | 'lake';
+}
+
+interface ActiveLakeBasin {
+  x: number;
+  z: number;
+}
+
 const MAX_TOWER_INSTANCES = 480;
 const MAX_ACCENT_INSTANCES = 340;
 const MAX_DOME_INSTANCES = 80;
 const MAX_LAMP_INSTANCES = 260;
 const MAX_SIGN_PER_STYLE = 48;
-const MAX_ROAD_INSTANCES = 360;
+const MAX_ROAD_INSTANCES = 440;
 const MAX_BRIDGE_INSTANCES = 96;
 const MAX_BEACON_INSTANCES = 180;
-const MAX_FIELD_INSTANCES = 64;
-const MAX_PLAZA_INSTANCES = 64;
+const MAX_FIELD_INSTANCES = 280;
+const MAX_PLAZA_INSTANCES = 280;
 const MAX_HILL_INSTANCES = 80;
 const MAX_TREE_INSTANCES = 960;
-const MAX_POND_INSTANCES = 36;
+const MAX_POND_INSTANCES = 48;
+const MAX_LAKE_BASIN_INSTANCES = 36;
+const MAX_SEABED_INSTANCES = 180;
+const MAX_WATER_INSTANCES = 220;
+const MAX_SAND_INSTANCES = 24;
+const MAX_BEACH_SLOPE_INSTANCES = 12;
+const MAX_BRIDGE_DECK_INSTANCES = 32;
+const MAX_PALM_INSTANCES = 140;
+const MAX_UMBRELLA_INSTANCES = 48;
+const MAX_LOUNGER_INSTANCES = 64;
+const MAX_PIER_INSTANCES = 18;
+const MAX_UNDERWATER_PROP_INSTANCES = 240;
 const MAX_CAFE_INSTANCES = 24;
 const MAX_HOTEL_INSTANCES = 18;
 const MAX_OBS_INSTANCES = 14;
@@ -57,6 +85,7 @@ const GROUND_CAR_COUNT = 90;
 const PEDESTRIAN_COUNT = 150;
 const CLOUD_COUNT = 240;
 const RAIN_COUNT = 750;
+const BUBBLE_COUNT = 240;
 
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
@@ -65,7 +94,33 @@ const _camUp = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
 const _sunDirDefault = new THREE.Vector3(0.4, 0.5, -0.7);
 
-export type ChunkZoneType = 'city' | 'park' | 'fields' | 'viaduct';
+export type ChunkZoneType = 'city' | 'park' | 'fields' | 'viaduct' | 'beach' | 'ocean';
+
+export function getRiverCenterX(z: number): number {
+  return 232 + Math.sin(z * 0.0044) * 24 + Math.cos(z * 0.0021) * 12;
+}
+
+export function computeBeachSlopeY(worldX: number): number {
+  if (worldX <= 608) return -0.12;
+  if (worldX >= 784) return -22.0;
+  const u = (worldX - 608) / (784 - 608);
+  if (u < 0.22) {
+    const k = u / 0.22;
+    return -0.12 - k * k * 1.48;
+  }
+  const k2 = (u - 0.22) / 0.78;
+  const s2 = k2 * k2 * (3 - 2 * k2);
+  return -1.6 - s2 * 20.4;
+}
+
+export function computeLakeBedY(dx: number, dz: number): number {
+  const r = Math.hypot(dx, dz / 0.85);
+  if (r >= LAKE_OUTER_R) return -0.12;
+  if (r <= 14) return -10.5;
+  const u = (LAKE_OUTER_R - r) / (LAKE_OUTER_R - 14);
+  const s = u * u * (3 - 2 * u);
+  return -0.12 - s * 10.38;
+}
 
 interface BiomePreset {
   label: string;
@@ -330,11 +385,23 @@ export function getChunkRoadArms(
   cz: number,
   worldSeed: number,
 ): { n: boolean; s: boolean; e: boolean; w: boolean } {
+  const zone = getChunkZone(cx, cz, 0.42, worldSeed);
+  if (zone === 'ocean') {
+    return { n: false, s: false, e: false, w: false };
+  }
+  if (zone === 'beach') {
+    return { n: false, s: false, e: false, w: cz === 0 };
+  }
+
   // Trans-planetary continuous arterial highways along every even coordinate line
   const isHighwayX = (x: number) => Math.abs(x) % 2 === 0;
   const isHighwayZ = (z: number) => Math.abs(z) % 2 === 0;
 
   const hasEast = (x: number, z: number) => {
+    // Do not route east into ocean except main highway onto beach boardwalk at cz=0
+    if (x === 2 && Math.abs(z) <= 3) return false;
+    if (x >= 3 && Math.abs(z) <= 3) return false;
+    if (x === 1 && Math.abs(z) <= 1 && z !== 0) return false;
     // East-West trans-planetary highway along all even Z rows
     if (isHighwayZ(z)) return true;
     // Radial feeder connectors to nearby landmarks & hubs
@@ -342,6 +409,8 @@ export function getChunkRoadArms(
   };
 
   const hasSouth = (x: number, z: number) => {
+    if (x === 2 && Math.abs(z) <= 1) return false;
+    if (x >= 3 && Math.abs(z) <= 3) return false;
     // North-South trans-planetary highway along all even X columns
     if (isHighwayX(x)) return true;
     // Radial feeder connectors
@@ -356,7 +425,7 @@ export function getChunkRoadArms(
   // Guarantee that every road segment leads somewhere without dead-ends:
   // if a road enters a chunk, it continues through or connects to an artery
   const count = (n ? 1 : 0) + (s ? 1 : 0) + (e ? 1 : 0) + (w ? 1 : 0);
-  if (count < 2) {
+  if (count < 2 && cx < 2) {
     if (isHighwayX(cx)) {
       n = true;
       s = true;
@@ -378,6 +447,10 @@ export function getChunkZone(
   openThreshold = 0.42,
   worldSeed = 101,
 ): ChunkZoneType {
+  // Coastal Beach & Open Ocean along the eastern coastline
+  if (cx === 2 && Math.abs(cz) <= 1) return 'beach';
+  if (cx >= 3 && Math.abs(cz) <= 3) return 'ocean';
+
   // Starting hub guarantees quick sightseeing across downtown, parkway, and countryside fields
   if (cx === 0 && cz === 0) return 'city';
   if (worldSeed === 777) {
@@ -417,7 +490,7 @@ export function getChunkZone(
 
 export function isOpenSpaceChunk(cx: number, cz: number, openThreshold = 0.42, worldSeed = 101): boolean {
   const z = getChunkZone(cx, cz, openThreshold, worldSeed);
-  return z === 'fields' || z === 'viaduct';
+  return z === 'fields' || z === 'viaduct' || z === 'beach' || z === 'ocean';
 }
 
 export function chunkHasFullPlaza(_cx: number, _cz: number, _openThreshold = 0.42, _worldSeed = 101): boolean {
@@ -540,6 +613,121 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
   return merged ?? new THREE.ConeGeometry(2.6, 6.5, 7);
 }
 
+function buildBeachSlopeGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(192, CHUNK_SIZE, 36, 4);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const worldX = 704 + pos.getX(i);
+    pos.setY(i, computeBeachSlopeY(worldX));
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildLakeBasinGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(160, 160, 32, 32);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const grassC = new THREE.Color('#ffffff');
+  const shoreC = new THREE.Color('#d6b984');
+  const bedC = new THREE.Color('#8c7a56');
+  const tmpC = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vz = pos.getZ(i);
+    const y = computeLakeBedY(vx, vz);
+    pos.setY(i, y);
+    if (y >= -0.22) {
+      tmpC.copy(grassC);
+    } else if (y >= -2.5) {
+      tmpC.copy(grassC).lerp(shoreC, THREE.MathUtils.clamp((-0.22 - y) / 1.4, 0, 1));
+    } else {
+      tmpC.copy(shoreC).lerp(bedC, THREE.MathUtils.clamp((-2.5 - y) / 6.0, 0, 1));
+    }
+    colors[i * 3] = tmpC.r;
+    colors[i * 3 + 1] = tmpC.g;
+    colors[i * 3 + 2] = tmpC.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildPalmTrunkGeometry(): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.45, 2.2, 0.1),
+    new THREE.Vector3(1.1, 4.6, 0.25),
+    new THREE.Vector3(1.55, 6.8, 0.2),
+  ]);
+  const geo = new THREE.TubeGeometry(curve, 10, 0.26, 7, false);
+  return geo;
+}
+
+function buildPalmFrondGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const frondCount = 7;
+  for (let i = 0; i < frondCount; i++) {
+    const ang = (i / frondCount) * Math.PI * 2;
+    const frond = new THREE.BoxGeometry(0.58, 0.08, 3.2);
+    frond.translate(0, 0, 1.55);
+    frond.rotateX(0.38);
+    frond.rotateY(ang);
+    frond.translate(1.55, 6.8, 0.2);
+    parts.push(frond);
+  }
+  const merged = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return merged ?? new THREE.SphereGeometry(2.2, 8, 6);
+}
+
+function buildBridgeDeckGeometry(): THREE.BufferGeometry {
+  const deck = new THREE.BoxGeometry(50, 0.45, 36);
+  deck.translate(0, -0.22, 0);
+  const railN = new THREE.BoxGeometry(50, 0.9, 0.35);
+  railN.translate(0, 0.45, -17.6);
+  const railS = new THREE.BoxGeometry(50, 0.9, 0.35);
+  railS.translate(0, 0.45, 17.6);
+  const archLeft = new THREE.BoxGeometry(2.2, 8.8, 36.2);
+  archLeft.translate(-23.8, -4.4, 0);
+  const archRight = new THREE.BoxGeometry(2.2, 8.8, 36.2);
+  archRight.translate(23.8, -4.4, 0);
+  const merged = mergeGeometries([deck, railN, railS, archLeft, archRight]);
+  deck.dispose();
+  railN.dispose();
+  railS.dispose();
+  archLeft.dispose();
+  archRight.dispose();
+  return merged ?? new THREE.BoxGeometry(50, 0.5, 36);
+}
+
+function buildUnderwaterPropGeometry(): THREE.BufferGeometry {
+  const rawRock = new THREE.DodecahedronGeometry(1.15, 0);
+  rawRock.scale(1.15, 0.72, 0.95);
+  rawRock.translate(0, 0.45, 0);
+  const rawSpire1 = new THREE.ConeGeometry(0.32, 2.2, 6);
+  rawSpire1.rotateZ(0.18);
+  rawSpire1.translate(0.55, 1.1, 0.2);
+  const rawSpire2 = new THREE.ConeGeometry(0.24, 1.7, 6);
+  rawSpire2.rotateZ(-0.22);
+  rawSpire2.translate(-0.5, 0.85, -0.25);
+
+  const rock = rawRock.index ? rawRock.toNonIndexed() : rawRock;
+  const spire1 = rawSpire1.index ? rawSpire1.toNonIndexed() : rawSpire1;
+  const spire2 = rawSpire2.index ? rawSpire2.toNonIndexed() : rawSpire2;
+  const merged = mergeGeometries([rock, spire1, spire2]);
+
+  if (rock !== rawRock) rock.dispose();
+  if (spire1 !== rawSpire1) spire1.dispose();
+  if (spire2 !== rawSpire2) spire2.dispose();
+  rawRock.dispose();
+  rawSpire1.dispose();
+  rawSpire2.dispose();
+  return merged ?? new THREE.DodecahedronGeometry(1, 0);
+}
+
 interface HangarZone {
   id: string;
   name: string;
@@ -580,8 +768,12 @@ export class CoruscantWorld {
   private trimMaterial: THREE.MeshStandardMaterial;
   private plazaMaterial: THREE.MeshStandardMaterial;
   private fieldMaterial: THREE.MeshStandardMaterial;
+  private lakeBasinMaterial: THREE.MeshStandardMaterial;
   private hillMaterial: THREE.MeshStandardMaterial;
   private pondMaterial: THREE.MeshStandardMaterial;
+  private waterMaterial: THREE.MeshStandardMaterial;
+  private sandMaterial: THREE.MeshStandardMaterial;
+  private seabedMaterial: THREE.MeshStandardMaterial;
   private trunkMaterial: THREE.MeshStandardMaterial;
   private canopyMaterial: THREE.MeshStandardMaterial;
   private roadMaterial: THREE.MeshStandardMaterial;
@@ -595,8 +787,21 @@ export class CoruscantWorld {
   private domeMesh: THREE.InstancedMesh;
   private plazaMesh: THREE.InstancedMesh;
   private fieldMesh: THREE.InstancedMesh;
+  private lakeBasinMesh: THREE.InstancedMesh;
   private hillMesh: THREE.InstancedMesh;
   private pondMesh: THREE.InstancedMesh;
+  private waterMesh: THREE.InstancedMesh;
+  private sandMesh: THREE.InstancedMesh;
+  private beachSlopeMesh: THREE.InstancedMesh;
+  private seabedMesh: THREE.InstancedMesh;
+  private bridgeDeckMesh: THREE.InstancedMesh;
+  private palmTrunkMesh: THREE.InstancedMesh;
+  private palmFrondMesh: THREE.InstancedMesh;
+  private umbrellaPoleMesh: THREE.InstancedMesh;
+  private umbrellaTopMesh: THREE.InstancedMesh;
+  private loungerMesh: THREE.InstancedMesh;
+  private pierMesh: THREE.InstancedMesh;
+  private underwaterPropMesh: THREE.InstancedMesh;
   private treeTrunkMesh: THREE.InstancedMesh;
   private treeCanopyMesh: THREE.InstancedMesh;
   private roadMesh: THREE.InstancedMesh;
@@ -655,7 +860,13 @@ export class CoruscantWorld {
   private rainPositions: Float32Array;
   private rainOffsets: Float32Array;
 
+  private bubblePoints: THREE.Points;
+  private bubbleMaterial: THREE.PointsMaterial;
+  private bubblePositions: Float32Array;
+  private bubbleOffsets: Float32Array;
+
   private activeBuildings: BuildingFootprint[] = [];
+  private activeLakes: ActiveLakeBasin[] = [];
   private landmarks: WorldLandmark[] = [];
   private specialSpots: SpecialSpotInfo[] = [];
   private hangars: HangarZone[] = [];
@@ -764,6 +975,25 @@ export class CoruscantWorld {
     this.fieldMesh.frustumCulled = false;
     this.group.add(this.fieldMesh);
 
+    const lakeBasinGeo = buildLakeBasinGeometry();
+    this.lakeBasinMaterial = new THREE.MeshStandardMaterial({
+      map: fieldTex,
+      normalMap: fieldNormalTex,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      color: 0x678d42,
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.02,
+      envMapIntensity: 0.35,
+    });
+    this.lakeBasinMesh = new THREE.InstancedMesh(
+      lakeBasinGeo,
+      this.lakeBasinMaterial,
+      MAX_LAKE_BASIN_INSTANCES,
+    );
+    this.lakeBasinMesh.frustumCulled = false;
+    this.group.add(this.lakeBasinMesh);
+
     const hillGeo = new THREE.DodecahedronGeometry(1, 1);
     this.hillMaterial = new THREE.MeshStandardMaterial({
       color: 0x4c6d33,
@@ -776,26 +1006,156 @@ export class CoruscantWorld {
     this.hillMesh.frustumCulled = false;
     this.group.add(this.hillMesh);
 
-    const pondGeo = new THREE.CircleGeometry(1, 20);
+    const pondGeo = new THREE.CircleGeometry(1, 24);
     pondGeo.rotateX(-Math.PI / 2);
     this.pondMaterial = new THREE.MeshStandardMaterial({
-      color: 0x1d4d6b,
-      roughness: 0.14,
-      metalness: 0.72,
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.2,
+      roughness: 0.1,
+      metalness: 0.55,
+      transparent: true,
+      opacity: 0.74,
+      side: THREE.DoubleSide,
+      depthWrite: false,
       envMapIntensity: 1.0,
     });
-    this.attachAnimatedWaterShader(this.pondMaterial, 'pond_water');
+    this.attachAnimatedWaterShader(this.pondMaterial, 'pond_water_v2');
     this.pondMesh = new THREE.InstancedMesh(pondGeo, this.pondMaterial, MAX_POND_INSTANCES);
     this.pondMesh.frustumCulled = false;
+    this.pondMesh.renderOrder = 1;
     this.group.add(this.pondMesh);
 
-    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 3.8, 6);
-    trunkGeo.translate(0, 1.9, 0);
+    // 2c. Ocean, River, Beach Sand, Seabed, Bridges & Beach Resort Props
+    const waterPlaneGeo = new THREE.PlaneGeometry(1, 1);
+    waterPlaneGeo.rotateX(-Math.PI / 2);
+    this.waterMaterial = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.24,
+      roughness: 0.08,
+      metalness: 0.48,
+      transparent: true,
+      opacity: 0.74,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      envMapIntensity: 1.15,
+    });
+    this.attachAnimatedWaterShader(this.waterMaterial, 'world_water_v2');
+    this.waterMesh = new THREE.InstancedMesh(waterPlaneGeo, this.waterMaterial, MAX_WATER_INSTANCES);
+    this.waterMesh.frustumCulled = false;
+    this.waterMesh.renderOrder = 1;
+    this.group.add(this.waterMesh);
+
+    this.sandMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe6cb8f,
+      roughness: 0.92,
+      metalness: 0.03,
+      envMapIntensity: 0.4,
+    });
+    this.sandMesh = new THREE.InstancedMesh(towerBoxGeo, this.sandMaterial, MAX_SAND_INSTANCES);
+    this.sandMesh.frustumCulled = false;
+    this.group.add(this.sandMesh);
+
+    const beachSlopeGeo = buildBeachSlopeGeometry();
+    this.beachSlopeMesh = new THREE.InstancedMesh(
+      beachSlopeGeo,
+      this.sandMaterial,
+      MAX_BEACH_SLOPE_INSTANCES,
+    );
+    this.beachSlopeMesh.frustumCulled = false;
+    this.group.add(this.beachSlopeMesh);
+
+    this.seabedMaterial = new THREE.MeshStandardMaterial({
+      color: 0xb9a273,
+      roughness: 0.95,
+      metalness: 0.02,
+      envMapIntensity: 0.28,
+    });
+    this.seabedMesh = new THREE.InstancedMesh(
+      towerBoxGeo,
+      this.seabedMaterial,
+      MAX_SEABED_INSTANCES,
+    );
+    this.seabedMesh.frustumCulled = false;
+    this.group.add(this.seabedMesh);
+
+    const bridgeDeckGeo = buildBridgeDeckGeometry();
+    this.bridgeDeckMesh = new THREE.InstancedMesh(
+      bridgeDeckGeo,
+      this.trimMaterial,
+      MAX_BRIDGE_DECK_INSTANCES,
+    );
+    this.bridgeDeckMesh.frustumCulled = false;
+    this.group.add(this.bridgeDeckMesh);
+
     this.trunkMaterial = new THREE.MeshStandardMaterial({
       color: 0x5c4632,
       roughness: 0.92,
       metalness: 0.04,
     });
+
+    const palmTrunkGeo = buildPalmTrunkGeometry();
+    this.palmTrunkMesh = new THREE.InstancedMesh(
+      palmTrunkGeo,
+      this.trunkMaterial,
+      MAX_PALM_INSTANCES,
+    );
+    this.palmTrunkMesh.frustumCulled = false;
+    this.group.add(this.palmTrunkMesh);
+
+    const palmFrondGeo = buildPalmFrondGeometry();
+    const palmFrondMat = new THREE.MeshStandardMaterial({
+      color: 0x16a34a,
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+    this.palmFrondMesh = new THREE.InstancedMesh(
+      palmFrondGeo,
+      palmFrondMat,
+      MAX_PALM_INSTANCES,
+    );
+    this.palmFrondMesh.frustumCulled = false;
+    this.group.add(this.palmFrondMesh);
+
+    const umbPoleGeo = new THREE.CylinderGeometry(0.07, 0.09, 2.7, 6);
+    umbPoleGeo.translate(0, 1.35, 0);
+    const umbPoleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.5 });
+    this.umbrellaPoleMesh = new THREE.InstancedMesh(umbPoleGeo, umbPoleMat, MAX_UMBRELLA_INSTANCES);
+    this.umbrellaPoleMesh.frustumCulled = false;
+    this.group.add(this.umbrellaPoleMesh);
+
+    const umbTopGeo = new THREE.ConeGeometry(2.25, 0.9, 8);
+    umbTopGeo.translate(0, 2.75, 0);
+    const umbTopMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, metalness: 0.05 });
+    this.umbrellaTopMesh = new THREE.InstancedMesh(umbTopGeo, umbTopMat, MAX_UMBRELLA_INSTANCES);
+    this.umbrellaTopMesh.frustumCulled = false;
+    this.group.add(this.umbrellaTopMesh);
+
+    const loungerGeo = new THREE.BoxGeometry(1.05, 0.34, 2.35);
+    const loungerMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65, metalness: 0.08 });
+    this.loungerMesh = new THREE.InstancedMesh(loungerGeo, loungerMat, MAX_LOUNGER_INSTANCES);
+    this.loungerMesh.frustumCulled = false;
+    this.group.add(this.loungerMesh);
+
+    const pierGeo = new THREE.BoxGeometry(44, 0.45, 5.2);
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.85, metalness: 0.05 });
+    this.pierMesh = new THREE.InstancedMesh(pierGeo, pierMat, MAX_PIER_INSTANCES);
+    this.pierMesh.frustumCulled = false;
+    this.group.add(this.pierMesh);
+
+    const uwPropGeo = buildUnderwaterPropGeometry();
+    const uwPropMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.08 });
+    this.underwaterPropMesh = new THREE.InstancedMesh(
+      uwPropGeo,
+      uwPropMat,
+      MAX_UNDERWATER_PROP_INSTANCES,
+    );
+    this.underwaterPropMesh.frustumCulled = false;
+    this.group.add(this.underwaterPropMesh);
+
+    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 3.8, 6);
+    trunkGeo.translate(0, 1.9, 0);
     this.treeTrunkMesh = new THREE.InstancedMesh(trunkGeo, this.trunkMaterial, MAX_TREE_INSTANCES);
     this.treeTrunkMesh.frustumCulled = false;
     this.group.add(this.treeTrunkMesh);
@@ -814,10 +1174,31 @@ export class CoruscantWorld {
       fieldTex,
       fieldNormalTex,
       this.fieldMaterial,
+      lakeBasinGeo,
+      this.lakeBasinMaterial,
       hillGeo,
       this.hillMaterial,
       pondGeo,
       this.pondMaterial,
+      waterPlaneGeo,
+      this.waterMaterial,
+      this.sandMaterial,
+      beachSlopeGeo,
+      this.seabedMaterial,
+      bridgeDeckGeo,
+      palmTrunkGeo,
+      palmFrondGeo,
+      palmFrondMat,
+      umbPoleGeo,
+      umbPoleMat,
+      umbTopGeo,
+      umbTopMat,
+      loungerGeo,
+      loungerMat,
+      pierGeo,
+      pierMat,
+      uwPropGeo,
+      uwPropMat,
       trunkGeo,
       this.trunkMaterial,
       canopyGeo,
@@ -1069,7 +1450,7 @@ export class CoruscantWorld {
       metalness: 0.15,
     });
     this.abyssFloor = new THREE.Mesh(abyssGeo, abyssMat);
-    this.abyssFloor.position.y = -2.25;
+    this.abyssFloor.position.y = -32.0;
     this.abyssFloor.receiveShadow = !lowTierProfile;
     this.group.add(this.abyssFloor);
     this.disposables.push(abyssGeo, abyssMat);
@@ -1315,6 +1696,29 @@ export class CoruscantWorld {
     this.rainLines.frustumCulled = false;
     this.group.add(this.rainLines);
     this.disposables.push(rainGeo, this.rainMaterial);
+
+    // 11b. Underwater Rising Bubbles (active only while submerged)
+    this.bubblePositions = new Float32Array(BUBBLE_COUNT * 3);
+    this.bubbleOffsets = new Float32Array(BUBBLE_COUNT * 3);
+    for (let i = 0; i < BUBBLE_COUNT; i++) {
+      this.bubbleOffsets[i * 3] = (Math.random() - 0.5) * 44;
+      this.bubbleOffsets[i * 3 + 1] = Math.random() * 22 - 14;
+      this.bubbleOffsets[i * 3 + 2] = (Math.random() - 0.5) * 44;
+    }
+    const bubbleGeo = new THREE.BufferGeometry();
+    bubbleGeo.setAttribute('position', new THREE.BufferAttribute(this.bubblePositions, 3));
+    this.bubbleMaterial = new THREE.PointsMaterial({
+      color: 0xcffafe,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    this.bubblePoints = new THREE.Points(bubbleGeo, this.bubbleMaterial);
+    this.bubblePoints.frustumCulled = false;
+    this.bubblePoints.visible = false;
+    this.group.add(this.bubblePoints);
+    this.disposables.push(bubbleGeo, this.bubbleMaterial);
 
     this.buildPooledRooftopClubs();
 
@@ -1938,8 +2342,11 @@ export class CoruscantWorld {
     this.trimMaterial.color.set(biome.trimColor);
     this.plazaMaterial.color.set(biome.plazaColor);
     this.fieldMaterial.color.set(biome.fieldColor);
+    this.lakeBasinMaterial.color.set(biome.fieldColor);
     this.hillMaterial.color.set(biome.hillColor);
-    this.pondMaterial.color.set(biome.pondColor);
+    this.pondMaterial.color.set(biome.pondColor).lerp(_color.set('#0ea5e9'), 0.45);
+    this.waterMaterial.color.set(biome.pondColor).lerp(_color.set('#0ea5e9'), 0.58);
+    this.seabedMaterial.color.set(this.biomeId === 'kryos' ? '#94a3b8' : '#b9a273');
     this.trunkMaterial.color.set(biome.trunkColor);
     this.roadMaterial.color.set(biome.roadColor);
     this.roadMaterial.emissive.set(biome.roadEmissiveTint);
@@ -1948,14 +2355,17 @@ export class CoruscantWorld {
 
     if (this.season === 'winter') {
       this.fieldMaterial.color.lerp(_color.set('#e2effa'), 0.72);
+      this.lakeBasinMaterial.color.lerp(_color.set('#e2effa'), 0.72);
       this.hillMaterial.color.lerp(_color.set('#cbdcf0'), 0.68);
       this.plazaMaterial.color.lerp(_color.set('#334155'), 0.35);
       this.roadMaterial.color.lerp(_color.set('#e0f2fe'), 0.32);
     } else if (this.season === 'autumn') {
       this.fieldMaterial.color.lerp(_color.set('#b8833e'), 0.5);
+      this.lakeBasinMaterial.color.lerp(_color.set('#b8833e'), 0.5);
       this.hillMaterial.color.lerp(_color.set('#965e28'), 0.45);
     } else if (this.season === 'spring') {
       this.fieldMaterial.color.lerp(_color.set('#7ec868'), 0.25);
+      this.lakeBasinMaterial.color.lerp(_color.set('#7ec868'), 0.25);
     }
   }
 
@@ -2120,12 +2530,15 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     if (this.biomeId === 'earth' && cx === 0 && cz === 0 && Math.abs(x) < 46 && z > -50 && z < 30) {
       return false;
     }
+    const zone = getChunkZone(cx, cz, BIOMES[this.biomeId].openThreshold, this.worldSeed);
+    if (zone === 'ocean' || zone === 'beach') {
+      return x > 608 || cz !== 0;
+    }
     const arms = getChunkRoadArms(cx, cz, this.worldSeed);
     const halfRoad = 19.2;
     const onNS = Math.abs(lx) <= halfRoad && ((lz <= 0 && arms.n) || (lz >= 0 && arms.s) || Math.abs(lz) <= halfRoad);
     const onEW = Math.abs(lz) <= halfRoad && ((lx <= 0 && arms.w) || (lx >= 0 && arms.e) || Math.abs(lx) <= halfRoad);
     if (onNS || onEW) return false;
-    const zone = getChunkZone(cx, cz, BIOMES[this.biomeId].openThreshold, this.worldSeed);
     return zone === 'fields' || zone === 'park';
   }
 
@@ -2333,6 +2746,90 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     return getChunkZone(cx, cz, biome.openThreshold, this.worldSeed);
   }
 
+  public isAtBeach(x: number, z: number): boolean {
+    return x >= 460 && x <= 860 && Math.abs(z) <= 500;
+  }
+
+  public isOverRiverBridge(x: number, z: number): boolean {
+    const cx = Math.round(x / CHUNK_SIZE);
+    if (cx !== 1) return false;
+    const cz = Math.round(z / CHUNK_SIZE);
+    const lz = z - cz * CHUNK_SIZE;
+    if (Math.abs(lz) > 19.5) return false;
+    const arms = getChunkRoadArms(cx, cz, this.worldSeed);
+    if (!arms.w) return false;
+    return Math.abs(x - getRiverCenterX(z)) <= RIVER_HALF_W + 5;
+  }
+
+  public fillWaterInfoAt(x: number, z: number, out: WaterSample): WaterSample {
+    const cx = Math.round(x / CHUNK_SIZE);
+    const cz = Math.round(z / CHUNK_SIZE);
+    const zone = getChunkZone(cx, cz, BIOMES[this.biomeId].openThreshold, this.worldSeed);
+
+    if (zone === 'ocean') {
+      out.inWater = true;
+      out.waterSurfaceY = WATER_SURFACE_Y;
+      out.bedY = -22.0;
+      out.depth = WATER_SURFACE_Y - out.bedY;
+      out.isBeach = false;
+      out.waterKind = 'ocean';
+      return out;
+    }
+
+    if (zone === 'beach') {
+      const bedY = computeBeachSlopeY(x);
+      out.isBeach = true;
+      out.waterSurfaceY = WATER_SURFACE_Y;
+      out.bedY = bedY;
+      out.inWater = x > 625.5 && bedY < WATER_SURFACE_Y;
+      out.depth = out.inWater ? WATER_SURFACE_Y - bedY : 0;
+      out.waterKind = out.inWater ? 'beach' : 'none';
+      return out;
+    }
+
+    if (cx === 1) {
+      const rX = getRiverCenterX(z);
+      const dRiver = Math.abs(x - rX);
+      if (dRiver <= RIVER_HALF_W + 2) {
+        const u = THREE.MathUtils.clamp((RIVER_HALF_W + 2 - dRiver) / 6, 0, 1);
+        const bedY = -0.12 - u * u * (3 - 2 * u) * 8.38;
+        out.isBeach = false;
+        out.waterSurfaceY = WATER_SURFACE_Y;
+        out.bedY = bedY;
+        out.inWater = bedY < WATER_SURFACE_Y;
+        out.depth = out.inWater ? WATER_SURFACE_Y - bedY : 0;
+        out.waterKind = out.inWater ? 'river' : 'none';
+        return out;
+      }
+    }
+
+    for (let i = 0; i < this.activeLakes.length; i++) {
+      const lake = this.activeLakes[i];
+      const dx = x - lake.x;
+      const dz = z - lake.z;
+      if (Math.abs(dx) <= LAKE_OUTER_R && Math.abs(dz) <= LAKE_OUTER_R * 0.85) {
+        const bedY = computeLakeBedY(dx, dz);
+        if (bedY < WATER_SURFACE_Y) {
+          out.inWater = true;
+          out.waterSurfaceY = WATER_SURFACE_Y;
+          out.bedY = bedY;
+          out.depth = WATER_SURFACE_Y - bedY;
+          out.isBeach = false;
+          out.waterKind = 'lake';
+          return out;
+        }
+      }
+    }
+
+    out.inWater = false;
+    out.waterSurfaceY = WATER_SURFACE_Y;
+    out.bedY = 0;
+    out.depth = 0;
+    out.isBeach = false;
+    out.waterKind = 'none';
+    return out;
+  }
+
   public isViaductOnlyAt(_x: number, _z: number): boolean {
     return false;
   }
@@ -2370,11 +2867,29 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     return null;
   }
 
+  private readonly _zoneWater: WaterSample = {
+    inWater: false,
+    waterSurfaceY: WATER_SURFACE_Y,
+    bedY: 0,
+    depth: 0,
+    isBeach: false,
+    waterKind: 'none',
+  };
+
   public getZoneLabel(pos: THREE.Vector3): string {
     const biome = BIOMES[this.biomeId];
     const cx = Math.round(pos.x / CHUNK_SIZE);
     const cz = Math.round(pos.z / CHUNK_SIZE);
     if (pos.y > 55) return `${this.planetName} · Облачный слой`;
+    const ws = this.fillWaterInfoAt(pos.x, pos.z, this._zoneWater);
+    if (ws.inWater && pos.y < WATER_SURFACE_Y - 0.1) {
+      const d = Math.max(1, Math.round(WATER_SURFACE_Y - pos.y));
+      return `${this.planetName} · Под водой (-${d} м)`;
+    }
+    if (ws.waterKind === 'river') return `${this.planetName} · Живописная река`;
+    if (ws.waterKind === 'lake') return `${this.planetName} · Глубокое озеро`;
+    if (ws.waterKind === 'ocean') return `${this.planetName} · Открытый океан`;
+    if (this.isAtBeach(pos.x, pos.z)) return `${this.planetName} · Солнечный пляж`;
     if (this.biomeId === 'earth' && cx === 0 && cz <= -4) {
       return 'Земля · Город рептилоидов';
     }
@@ -2383,13 +2898,17 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     }
     const zone = getChunkZone(cx, cz, biome.openThreshold, this.worldSeed);
     const suffix =
-      zone === 'viaduct'
-        ? biome.openLabel.split(' · ')[1] ?? 'Небесный виадук'
-        : zone === 'fields'
-          ? biome.fieldsLabel.split(' · ')[1] ?? 'Поля и рощи'
-          : zone === 'park'
-            ? biome.parkLabel.split(' · ')[1] ?? 'Парковый проспект'
-            : biome.label.split(' · ')[1] ?? 'Центральный сектор';
+      zone === 'ocean'
+        ? 'Открытый океан'
+        : zone === 'beach'
+          ? 'Солнечный пляж'
+          : zone === 'viaduct'
+            ? biome.openLabel.split(' · ')[1] ?? 'Небесный виадук'
+            : zone === 'fields'
+              ? biome.fieldsLabel.split(' · ')[1] ?? 'Поля и рощи'
+              : zone === 'park'
+                ? biome.parkLabel.split(' · ')[1] ?? 'Парковый проспект'
+                : biome.label.split(' · ')[1] ?? 'Центральный сектор';
     return `${this.planetName} · ${suffix}`;
   }
 
@@ -2397,6 +2916,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.lastChunkX = centerCx;
     this.lastChunkZ = centerCz;
     this.activeBuildings.length = 0;
+    this.activeLakes.length = 0;
     this.landmarks.length = 0;
     this.specialSpots.length = 0;
     this.hangars.length = 0;
@@ -2422,8 +2942,19 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     let domeCount = 0;
     let plazaCount = 0;
     let fieldCount = 0;
+    let lakeBasinCount = 0;
     let hillCount = 0;
     let pondCount = 0;
+    let seabedCount = 0;
+    let waterCount = 0;
+    let sandCount = 0;
+    let beachSlopeCount = 0;
+    let bridgeDeckCount = 0;
+    let palmCount = 0;
+    let umbrellaCount = 0;
+    let loungerCount = 0;
+    let pierCount = 0;
+    let uwPropCount = 0;
     let treeCount = 0;
     let roadCount = 0;
     let bridgeCount = 0;
@@ -2447,7 +2978,246 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         const isNature = zone === 'fields' || zone === 'park';
         const arms = getChunkRoadArms(cx, cz, sOff);
 
-        if ((zone === 'city' || zone === 'viaduct') && plazaCount < MAX_PLAZA_INSTANCES) {
+        // 1. Open Ocean Chunks (cx >= 3, |cz| <= 3)
+        if (zone === 'ocean') {
+          if (seabedCount < MAX_SEABED_INSTANCES) {
+            _dummy.position.set(originX, -23.0, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(CHUNK_SIZE, 2, CHUNK_SIZE);
+            _dummy.updateMatrix();
+            this.seabedMesh.setMatrixAt(seabedCount++, _dummy.matrix);
+          }
+          if (waterCount < MAX_WATER_INSTANCES) {
+            _dummy.position.set(originX, WATER_SURFACE_Y, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(CHUNK_SIZE, 1, CHUNK_SIZE);
+            _dummy.updateMatrix();
+            this.waterMesh.setMatrixAt(waterCount++, _dummy.matrix);
+          }
+          if (Math.abs(gx) <= 2 && Math.abs(gz) <= 2) {
+            const propColors = ['#1e3a5f', '#0f766e', '#115e59', '#334155', '#0e7490'];
+            for (let p = 0; p < 6; p++) {
+              if (uwPropCount >= MAX_UNDERWATER_PROP_INSTANCES) break;
+              const px = originX + (hash2(cx, cz, 400 + p * 3) - 0.5) * 260;
+              const pz = originZ + (hash2(cx, cz, 401 + p * 3) - 0.5) * 260;
+              const sc = 0.85 + hash2(cx, cz, 402 + p * 3) * 1.65;
+              _dummy.position.set(px, -22.0, pz);
+              _dummy.rotation.set(0, hash2(cx, cz, 450 + p) * Math.PI * 2, 0);
+              _dummy.scale.set(sc, sc * (0.8 + (p % 3) * 0.35), sc);
+              _dummy.updateMatrix();
+              this.underwaterPropMesh.setMatrixAt(uwPropCount, _dummy.matrix);
+              this.underwaterPropMesh.setColorAt(
+                uwPropCount,
+                _color.set(propColors[(p + Math.abs(cx + cz)) % propColors.length]),
+              );
+              uwPropCount++;
+            }
+          }
+          continue;
+        }
+
+        // 2. Sunny Coastal Beach Chunks (cx === 2, |cz| <= 1)
+        if (zone === 'beach') {
+          if (sandCount < MAX_SAND_INSTANCES) {
+            _dummy.position.set(originX - 96, -2.12, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(128, 4, CHUNK_SIZE);
+            _dummy.updateMatrix();
+            this.sandMesh.setMatrixAt(sandCount++, _dummy.matrix);
+          }
+          if (beachSlopeCount < MAX_BEACH_SLOPE_INSTANCES) {
+            _dummy.position.set(originX + 64, 0, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(1, 1, 1);
+            _dummy.updateMatrix();
+            this.beachSlopeMesh.setMatrixAt(beachSlopeCount++, _dummy.matrix);
+          }
+          if (waterCount < MAX_WATER_INSTANCES) {
+            _dummy.position.set(originX + 69, WATER_SURFACE_Y, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(182, 1, CHUNK_SIZE);
+            _dummy.updateMatrix();
+            this.waterMesh.setMatrixAt(waterCount++, _dummy.matrix);
+          }
+          if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX - 96, -1.48, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, 128);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+            if (plazaCount < MAX_PLAZA_INSTANCES) {
+              _dummy.position.set(604, -1.48, 0);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(28, 3, 44);
+              _dummy.updateMatrix();
+              this.plazaMesh.setMatrixAt(plazaCount++, _dummy.matrix);
+            }
+          }
+
+          // Palms along the dry sandy shore
+          for (let p = 0; p < 10; p++) {
+            if (palmCount >= MAX_PALM_INSTANCES) break;
+            const px = 502 + hash2(cx, cz, 610 + p * 3) * 104;
+            const pz = originZ + (hash2(cx, cz, 611 + p * 3) - 0.5) * 280;
+            if (cz === 0 && Math.abs(pz) < 28) continue;
+            const pScale = 0.85 + hash2(cx, cz, 612 + p * 3) * 0.45;
+            const pYaw = hash2(cx, cz, 650 + p) * Math.PI * 2;
+            _dummy.position.set(px, -0.14, pz);
+            _dummy.rotation.set(0, pYaw, 0);
+            _dummy.scale.setScalar(pScale);
+            _dummy.updateMatrix();
+            this.palmTrunkMesh.setMatrixAt(palmCount, _dummy.matrix);
+            this.palmFrondMesh.setMatrixAt(palmCount, _dummy.matrix);
+            palmCount++;
+          }
+
+          // Beach umbrellas & loungers
+          const umbColors = ['#fb7185', '#38bdf8', '#fbbf24', '#34d399', '#f97316'];
+          for (let u = 0; u < 6; u++) {
+            if (umbrellaCount >= MAX_UMBRELLA_INSTANCES) break;
+            const ux = 592 + hash2(cx, cz, 710 + u * 2) * 24;
+            const uz = originZ + (u - 2.5) * 46 + (hash2(cx, cz, 711 + u * 2) - 0.5) * 14;
+            if (cz === 0 && Math.abs(uz) < 28) continue;
+            const uy = computeBeachSlopeY(ux);
+            _dummy.position.set(ux, uy, uz);
+            _dummy.rotation.set(0, hash2(cx, cz, 730 + u) * Math.PI, 0);
+            _dummy.scale.setScalar(1.0);
+            _dummy.updateMatrix();
+            this.umbrellaPoleMesh.setMatrixAt(umbrellaCount, _dummy.matrix);
+            this.umbrellaTopMesh.setMatrixAt(umbrellaCount, _dummy.matrix);
+            this.umbrellaTopMesh.setColorAt(
+              umbrellaCount,
+              _color.set(umbColors[(u + Math.abs(cz)) % umbColors.length]),
+            );
+            umbrellaCount++;
+
+            if (loungerCount < MAX_LOUNGER_INSTANCES) {
+              _dummy.position.set(ux + 1.5, uy + 0.17, uz + 0.35);
+              _dummy.rotation.set(0, Math.PI / 2, 0);
+              _dummy.scale.setScalar(1.0);
+              _dummy.updateMatrix();
+              this.loungerMesh.setMatrixAt(loungerCount++, _dummy.matrix);
+            }
+          }
+
+          // Wooden pier extending into turquoise water at cz === 0
+          if (cz === 0 && pierCount + 1 < MAX_PIER_INSTANCES) {
+            _dummy.position.set(632, 0.24, -28);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.setScalar(1.0);
+            _dummy.updateMatrix();
+            this.pierMesh.setMatrixAt(pierCount++, _dummy.matrix);
+
+            _dummy.position.set(674, 0.24, -28);
+            _dummy.updateMatrix();
+            this.pierMesh.setMatrixAt(pierCount++, _dummy.matrix);
+          }
+
+          // Coastal underwater coral & rocks along sloped seabed
+          const coralColors = ['#0f766e', '#0891b2', '#e11d48', '#d97706', '#334155'];
+          for (let c = 0; c < 6; c++) {
+            if (uwPropCount >= MAX_UNDERWATER_PROP_INSTANCES) break;
+            const rx = 665 + hash2(cx, cz, 770 + c * 2) * 115;
+            const rz = originZ + (hash2(cx, cz, 771 + c * 2) - 0.5) * 260;
+            const ry = computeBeachSlopeY(rx);
+            const rsc = 0.7 + hash2(cx, cz, 790 + c) * 1.1;
+            _dummy.position.set(rx, ry, rz);
+            _dummy.rotation.set(0, hash2(cx, cz, 800 + c) * Math.PI * 2, 0);
+            _dummy.scale.set(rsc, rsc, rsc);
+            _dummy.updateMatrix();
+            this.underwaterPropMesh.setMatrixAt(uwPropCount, _dummy.matrix);
+            this.underwaterPropMesh.setColorAt(
+              uwPropCount,
+              _color.set(coralColors[c % coralColors.length]),
+            );
+            uwPropCount++;
+          }
+          continue;
+        }
+
+        const isRiverCol = cx === 1;
+        if (isRiverCol) {
+          // East half (x = 296..480) stays continuous plaza/field ground
+          const eastTargetMesh = zone === 'city' || zone === 'viaduct' ? this.plazaMesh : this.fieldMesh;
+          const eastY = zone === 'city' || zone === 'viaduct' ? -2.15 : -2.12;
+          if (zone === 'city' || zone === 'viaduct') {
+            if (plazaCount < MAX_PLAZA_INSTANCES) {
+              _dummy.position.set(originX + 68, eastY, originZ);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(184, 4, CHUNK_SIZE);
+              _dummy.updateMatrix();
+              eastTargetMesh.setMatrixAt(plazaCount++, _dummy.matrix);
+            }
+          } else if (fieldCount < MAX_FIELD_INSTANCES) {
+            _dummy.position.set(originX + 68, eastY, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(184, 4, CHUNK_SIZE);
+            _dummy.updateMatrix();
+            eastTargetMesh.setMatrixAt(fieldCount++, _dummy.matrix);
+          }
+
+          // West strip (x = 160..296) subdivided into 8 Z-strips carving the winding river channel
+          for (let lz = -140; lz <= 140; lz += 40) {
+            const sz = originZ + lz;
+            const rX = getRiverCenterX(sz);
+            const westEdge = rX - RIVER_HALF_W;
+            const eastEdge = rX + RIVER_HALF_W;
+            const westW = Math.max(4, westEdge - 160);
+            const eastW = Math.max(4, 296 - eastEdge);
+
+            if (zone === 'city' || zone === 'viaduct') {
+              if (plazaCount + 2 <= MAX_PLAZA_INSTANCES) {
+                _dummy.position.set(160 + westW * 0.5, eastY, sz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(westW, 4, 40);
+                _dummy.updateMatrix();
+                this.plazaMesh.setMatrixAt(plazaCount++, _dummy.matrix);
+
+                _dummy.position.set(296 - eastW * 0.5, eastY, sz);
+                _dummy.scale.set(eastW, 4, 40);
+                _dummy.updateMatrix();
+                this.plazaMesh.setMatrixAt(plazaCount++, _dummy.matrix);
+              }
+            } else if (fieldCount + 2 <= MAX_FIELD_INSTANCES) {
+              _dummy.position.set(160 + westW * 0.5, eastY, sz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(westW, 4, 40);
+              _dummy.updateMatrix();
+              this.fieldMesh.setMatrixAt(fieldCount++, _dummy.matrix);
+
+              _dummy.position.set(296 - eastW * 0.5, eastY, sz);
+              _dummy.scale.set(eastW, 4, 40);
+              _dummy.updateMatrix();
+              this.fieldMesh.setMatrixAt(fieldCount++, _dummy.matrix);
+            }
+
+            if (seabedCount < MAX_SEABED_INSTANCES) {
+              _dummy.position.set(rX, -9.5, sz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(RIVER_HALF_W * 2 + 8, 2, 42);
+              _dummy.updateMatrix();
+              this.seabedMesh.setMatrixAt(seabedCount++, _dummy.matrix);
+            }
+            if (waterCount < MAX_WATER_INSTANCES) {
+              _dummy.position.set(rX, WATER_SURFACE_Y, sz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(RIVER_HALF_W * 2 + 6, 1, 42);
+              _dummy.updateMatrix();
+              this.waterMesh.setMatrixAt(waterCount++, _dummy.matrix);
+            }
+            if (Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && uwPropCount < MAX_UNDERWATER_PROP_INSTANCES && (lz === -100 || lz === 60)) {
+              _dummy.position.set(rX + (lz < 0 ? -6 : 6), -8.5, sz);
+              _dummy.rotation.set(0, lz * 0.1, 0);
+              _dummy.scale.setScalar(0.95);
+              _dummy.updateMatrix();
+              this.underwaterPropMesh.setMatrixAt(uwPropCount, _dummy.matrix);
+              this.underwaterPropMesh.setColorAt(uwPropCount, _color.set('#334155'));
+              uwPropCount++;
+            }
+          }
+        } else if (zone === 'fields') {
+          // Fields chunks are split into 4x 160x160 quadrants in the fields handler below so lake basins carve cleanly
+        } else if ((zone === 'city' || zone === 'viaduct') && plazaCount < MAX_PLAZA_INSTANCES) {
           _dummy.position.set(originX, -2.15, originZ);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(CHUNK_SIZE, 4, CHUNK_SIZE);
@@ -2498,25 +3268,55 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
         }
         if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
-          _dummy.position.set(originX - halfArmLen * 0.5, -1.48, originZ);
-          _dummy.rotation.set(0, Math.PI / 2, 0);
-          _dummy.scale.set(36, 3, halfArmLen);
-          _dummy.updateMatrix();
-          this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          if (isRiverCol) {
+            const rX = getRiverCenterX(originZ);
+            const westLen = Math.max(4, rX - 24 - 160);
+            const eastLen = Math.max(4, 320 - (rX + 24));
+            _dummy.position.set(160 + westLen * 0.5, -1.48, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, westLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+
+            if (roadCount < MAX_ROAD_INSTANCES) {
+              _dummy.position.set(320 - eastLen * 0.5, -1.48, originZ);
+              _dummy.rotation.set(0, Math.PI / 2, 0);
+              _dummy.scale.set(36, 3, eastLen);
+              _dummy.updateMatrix();
+              this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+            }
+
+            if (bridgeDeckCount < MAX_BRIDGE_DECK_INSTANCES) {
+              _dummy.position.set(rX, 0.015, originZ);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              this.bridgeDeckMesh.setMatrixAt(bridgeDeckCount++, _dummy.matrix);
+            }
+          } else {
+            _dummy.position.set(originX - halfArmLen * 0.5, -1.48, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, halfArmLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
         }
 
         if (Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && zone !== 'fields') {
           for (let lz = -110; lz <= 110; lz += 55) {
             if (Math.abs(lz) < 24) continue;
             for (const side of [-19.2, 19.2]) {
+              const lampX = originX + side;
+              const lampZ = originZ + lz;
+              if (isRiverCol && Math.abs(lampX - getRiverCenterX(lampZ)) < RIVER_HALF_W + 6) continue;
               if (lampCount < MAX_LAMP_INSTANCES) {
-                _dummy.position.set(originX + side, 3.1, originZ + lz);
+                _dummy.position.set(lampX, 3.1, lampZ);
                 _dummy.rotation.set(0, 0, 0);
                 _dummy.scale.set(1, 1, 1);
                 _dummy.updateMatrix();
                 this.lampPoleMesh.setMatrixAt(lampCount, _dummy.matrix);
 
-                _dummy.position.set(originX + side * 0.96, 6.2, originZ + lz);
+                _dummy.position.set(originX + side * 0.96, 6.2, lampZ);
                 _dummy.updateMatrix();
                 this.lampGlowMesh.setMatrixAt(lampCount, _dummy.matrix);
                 lampCount++;
@@ -2550,12 +3350,12 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         }
 
         if (zone === 'fields') {
-          // Open countryside: rolling hills, reflective ponds, and forest groves
+          // Open countryside: rolling hills, deep swimmable lakes, and forest groves
           const quadOffsets = [
-            [-92, -92],
-            [92, -92],
-            [-92, 92],
-            [92, 92],
+            [-80, -80],
+            [80, -80],
+            [-80, 80],
+            [80, 80],
           ];
           for (let q = 0; q < quadOffsets.length; q++) {
             const [qx, qz] = quadOffsets[q];
@@ -2563,41 +3363,60 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             const bz = originZ + qz;
             const seedBase = q * 37;
             const rType = hash2(cx, cz, seedBase + 1);
+            const nearRiverQuad = isRiverCol && qx < 0;
 
             let hillW = 0;
             let hillH = 0;
             let hasHill = false;
-            if (rType > 0.62 && hillCount < MAX_HILL_INSTANCES) {
-              hillW = 26 + hash2(cx, cz, seedBase + 2) * 28;
-              hillH = 12 + hash2(cx, cz, seedBase + 3) * 22;
-              hasHill = true;
-              _dummy.position.set(bx, -2, bz);
-              _dummy.rotation.set(0, hash2(cx, cz, seedBase + 4) * Math.PI, 0);
-              _dummy.scale.set(hillW, hillH, hillW * 0.85);
-              _dummy.updateMatrix();
-              this.hillMesh.setMatrixAt(hillCount++, _dummy.matrix);
+            let hasLake = false;
 
-              if (Math.abs(gx) <= 1 && Math.abs(gz) <= 1) {
-                this.activeBuildings.push({
-                  x: bx,
-                  z: bz,
-                  halfW: hillW * 0.65,
-                  halfD: hillW * 0.55,
-                  height: hillH,
-                });
-              }
-            } else if (rType < 0.2 && pondCount < MAX_POND_INSTANCES) {
-              const pr = 24 + hash2(cx, cz, seedBase + 5) * 18;
-              _dummy.position.set(bx, 0.04, bz);
+            if (!nearRiverQuad && rType < 0.2 && pondCount < MAX_POND_INSTANCES && lakeBasinCount < MAX_LAKE_BASIN_INSTANCES) {
+              hasLake = true;
+              _dummy.position.set(bx, 0, bz);
               _dummy.rotation.set(0, 0, 0);
-              _dummy.scale.set(pr, 1, pr * 0.82);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              this.lakeBasinMesh.setMatrixAt(lakeBasinCount++, _dummy.matrix);
+              this.activeLakes.push({ x: bx, z: bz });
+
+              _dummy.position.set(bx, WATER_SURFACE_Y, bz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(31.2, 1, 31.2 * 0.85);
               _dummy.updateMatrix();
               this.pondMesh.setMatrixAt(pondCount++, _dummy.matrix);
+            } else {
+              if (!isRiverCol && fieldCount < MAX_FIELD_INSTANCES) {
+                _dummy.position.set(bx, -2.12, bz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(160, 4, 160);
+                _dummy.updateMatrix();
+                this.fieldMesh.setMatrixAt(fieldCount++, _dummy.matrix);
+              }
+              if (rType > 0.62 && !nearRiverQuad && hillCount < MAX_HILL_INSTANCES) {
+                hillW = 26 + hash2(cx, cz, seedBase + 2) * 28;
+                hillH = 12 + hash2(cx, cz, seedBase + 3) * 22;
+                hasHill = true;
+                _dummy.position.set(bx, -2, bz);
+                _dummy.rotation.set(0, hash2(cx, cz, seedBase + 4) * Math.PI, 0);
+                _dummy.scale.set(hillW, hillH, hillW * 0.85);
+                _dummy.updateMatrix();
+                this.hillMesh.setMatrixAt(hillCount++, _dummy.matrix);
+
+                if (Math.abs(gx) <= 1 && Math.abs(gz) <= 1) {
+                  this.activeBuildings.push({
+                    x: bx,
+                    z: bz,
+                    halfW: hillW * 0.65,
+                    halfD: hillW * 0.55,
+                    height: hillH,
+                  });
+                }
+              }
             }
 
             // Dense groves in near 3x3 chunks, sparser landmark trees on outer horizon chunks
             const isNearChunk = Math.abs(gx) <= 1 && Math.abs(gz) <= 1;
-            const treesInQuad = !isNearChunk ? 3 : rType < 0.2 ? 5 : 9;
+            const treesInQuad = !isNearChunk ? 3 : hasLake ? 5 : 9;
             for (let t = 0; t < treesInQuad; t++) {
               if (treeCount >= MAX_TREE_INSTANCES) break;
               const ox = (hash2(cx, cz, seedBase + 20 + t * 2) - 0.5) * 104;
@@ -2605,10 +3424,9 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               const tx = bx + ox;
               const tz = bz + oz;
               if (Math.abs(tx - originX) < 24 || Math.abs(tz - originZ) < 24) continue;
-              // Don't plant inside a pond
-              if (rType < 0.2 && Math.hypot(ox, oz) < 30) continue;
+              if (hasLake && Math.hypot(ox, oz / 0.85) < 34) continue;
+              if (isRiverCol && Math.abs(tx - getRiverCenterX(tz)) < RIVER_HALF_W + 8) continue;
 
-              // Elevate tree onto hill slope if inside a hill footprint so trunks are never buried
               let treeY = -0.2;
               if (hasHill) {
                 const rNormSq = (ox / hillW) * (ox / hillW) + (oz / (hillW * 0.85)) * (oz / (hillW * 0.85));
@@ -2764,12 +3582,18 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           const bz = originZ + qz;
           const seedBase = q * 31;
 
+          // Keep the winding river channel clear in cx === 1
+          if (isRiverCol && Math.abs(bx - getRiverCenterX(bz)) < RIVER_HALF_W + 42) {
+            continue;
+          }
+
           // In park districts, alternate low sleek villas with small park groves
           if (isPark && q % 2 === 1) {
             for (let t = 0; t < 6; t++) {
               if (treeCount >= MAX_TREE_INSTANCES) break;
               const tx = bx + (hash2(cx, cz, seedBase + 40 + t) - 0.5) * 84;
               const tz = bz + (hash2(cx, cz, seedBase + 50 + t) - 0.5) * 84;
+              if (isRiverCol && Math.abs(tx - getRiverCenterX(tz)) < RIVER_HALF_W + 8) continue;
               const ts = 0.85 + hash2(cx, cz, seedBase + 70 + t) * 0.7;
               _dummy.position.set(tx, -0.1, tz);
               _dummy.rotation.set(0, t * 1.1, 0);
@@ -3183,10 +4007,38 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.plazaMesh.instanceMatrix.needsUpdate = true;
     this.fieldMesh.count = fieldCount;
     this.fieldMesh.instanceMatrix.needsUpdate = true;
+    this.lakeBasinMesh.count = lakeBasinCount;
+    this.lakeBasinMesh.instanceMatrix.needsUpdate = true;
     this.hillMesh.count = hillCount;
     this.hillMesh.instanceMatrix.needsUpdate = true;
     this.pondMesh.count = pondCount;
     this.pondMesh.instanceMatrix.needsUpdate = true;
+    this.seabedMesh.count = seabedCount;
+    this.seabedMesh.instanceMatrix.needsUpdate = true;
+    this.waterMesh.count = waterCount;
+    this.waterMesh.instanceMatrix.needsUpdate = true;
+    this.sandMesh.count = sandCount;
+    this.sandMesh.instanceMatrix.needsUpdate = true;
+    this.beachSlopeMesh.count = beachSlopeCount;
+    this.beachSlopeMesh.instanceMatrix.needsUpdate = true;
+    this.bridgeDeckMesh.count = bridgeDeckCount;
+    this.bridgeDeckMesh.instanceMatrix.needsUpdate = true;
+    this.palmTrunkMesh.count = palmCount;
+    this.palmTrunkMesh.instanceMatrix.needsUpdate = true;
+    this.palmFrondMesh.count = palmCount;
+    this.palmFrondMesh.instanceMatrix.needsUpdate = true;
+    this.umbrellaPoleMesh.count = umbrellaCount;
+    this.umbrellaPoleMesh.instanceMatrix.needsUpdate = true;
+    this.umbrellaTopMesh.count = umbrellaCount;
+    this.umbrellaTopMesh.instanceMatrix.needsUpdate = true;
+    if (this.umbrellaTopMesh.instanceColor) this.umbrellaTopMesh.instanceColor.needsUpdate = true;
+    this.loungerMesh.count = loungerCount;
+    this.loungerMesh.instanceMatrix.needsUpdate = true;
+    this.pierMesh.count = pierCount;
+    this.pierMesh.instanceMatrix.needsUpdate = true;
+    this.underwaterPropMesh.count = uwPropCount;
+    this.underwaterPropMesh.instanceMatrix.needsUpdate = true;
+    if (this.underwaterPropMesh.instanceColor) this.underwaterPropMesh.instanceColor.needsUpdate = true;
     this.treeTrunkMesh.count = treeCount;
     this.treeTrunkMesh.instanceMatrix.needsUpdate = true;
     this.treeCanopyMesh.count = treeCount;
@@ -3279,6 +4131,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     carPos: THREE.Vector3 = vehiclePos,
     carHeading: number = vehicleHeading,
     sunDir: THREE.Vector3 = _sunDirDefault,
+    isUnderwater = false,
   ): number {
     this.group.visible = !insideInterior && spaceFactor < 0.99;
     if (!this.group.visible) return 0;
@@ -3309,12 +4162,16 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.abyssFloor.position.z = vehiclePos.z;
     const groundMat = this.abyssFloor.material as THREE.MeshStandardMaterial;
     const currentZone = this.getZoneTypeAt(vehiclePos.x, vehiclePos.z);
-    const baseFloorColor = currentZone === 'fields' || currentZone === 'park' ? biome.fieldColor : biome.plazaColor;
-    groundMat.color.set(baseFloorColor);
-    if (weather === 'snow' || this.season === 'winter') {
-      groundMat.color.lerp(_color.set('#e2effa'), 0.72);
-    } else if (this.season === 'autumn') {
-      groundMat.color.lerp(_color.set('#965e28'), 0.35);
+    if (currentZone === 'ocean' || currentZone === 'beach') {
+      groundMat.color.set('#072b3d');
+    } else {
+      const baseFloorColor = currentZone === 'fields' || currentZone === 'park' ? biome.fieldColor : biome.plazaColor;
+      groundMat.color.set(baseFloorColor);
+      if (weather === 'snow' || this.season === 'winter') {
+        groundMat.color.lerp(_color.set('#e2effa'), 0.72);
+      } else if (this.season === 'autumn') {
+        groundMat.color.lerp(_color.set('#965e28'), 0.35);
+      }
     }
 
     const cityGlow = 0.25 + nightFactor * 1.15;
@@ -3353,6 +4210,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.roadMaterial.emissiveIntensity = 0.28 + nightFactor * 0.75;
     this.roadMaterial.envMapIntensity = 0.95 - nightFactor * 0.35;
     this.pondMaterial.envMapIntensity = 1.05 - nightFactor * 0.4;
+    this.waterMaterial.envMapIntensity = 1.15 - nightFactor * 0.4;
 
     // 1. Animate 3D Flying Cars + Thrusters (direct Float32Array writes — zero Object3D.updateMatrix overhead)
     const activeCars = spaceFactor > 0.72 ? 0 : Math.floor(biome.carCount * this.trafficScale);
@@ -3725,7 +4583,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.rainMaterial.color.set(isSnowWeather ? '#f8fafc' : biome.precipColor);
 
     const activeRainCount = Math.floor(RAIN_COUNT * this.fxScale);
-    if (this.rainMaterial.opacity > 0.01 && activeRainCount > 0) {
+    if (!isUnderwater && this.rainMaterial.opacity > 0.01 && activeRainCount > 0) {
       this.rainLines.visible = true;
       this.rainLines.geometry.setDrawRange(0, activeRainCount * 2);
       const fallSpeed = isSnowWeather
@@ -3800,6 +4658,27 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.rainLines.geometry.attributes.position.needsUpdate = true;
     } else {
       this.rainLines.visible = false;
+    }
+
+    // 5. Underwater Rising Bubbles
+    if (isUnderwater && !insideInterior && spaceFactor < 0.5) {
+      this.bubblePoints.visible = true;
+      for (let i = 0; i < BUBBLE_COUNT; i++) {
+        const idx = i * 3;
+        this.bubbleOffsets[idx + 1] += (1.25 + (i % 5) * 0.36) * delta;
+        if (this.bubbleOffsets[idx + 1] > 8.5) {
+          this.bubbleOffsets[idx + 1] = -13.5;
+        }
+        const bx = vehiclePos.x + this.bubbleOffsets[idx] + Math.sin(elapsed * 1.4 + i) * 0.25;
+        const by = Math.min(WATER_SURFACE_Y - 0.12, vehiclePos.y + this.bubbleOffsets[idx + 1]);
+        const bz = vehiclePos.z + this.bubbleOffsets[idx + 2] + Math.cos(elapsed * 1.2 + i) * 0.25;
+        this.bubblePositions[idx] = bx;
+        this.bubblePositions[idx + 1] = by;
+        this.bubblePositions[idx + 2] = bz;
+      }
+      this.bubblePoints.geometry.attributes.position.needsUpdate = true;
+    } else {
+      this.bubblePoints.visible = false;
     }
 
     return newlyKnocked;

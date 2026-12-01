@@ -519,6 +519,7 @@ export class DashboardDisplay {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private lastDraw = -1;
+  private lastSignalKey = '';
 
   constructor(maxAnisotropy: number) {
     this.canvas = document.createElement('canvas');
@@ -546,10 +547,17 @@ export class DashboardDisplay {
     inOrbit: boolean,
     planetName: string,
     active = true,
+    headlightsOn = false,
+    leftBlinkerOn = false,
+    rightBlinkerOn = false,
   ): void {
     if (!active) return;
-    if (elapsed - this.lastDraw < 0.1 && this.lastDraw >= 0) return;
+    const signalKey = `${headlightsOn ? 1 : 0}${leftBlinkerOn ? 1 : 0}${rightBlinkerOn ? 1 : 0}`;
+    if (elapsed - this.lastDraw < 0.1 && this.lastDraw >= 0 && signalKey === this.lastSignalKey) {
+      return;
+    }
     this.lastDraw = elapsed;
+    this.lastSignalKey = signalKey;
 
     const { ctx, canvas } = this;
     const w = canvas.width;
@@ -703,6 +711,49 @@ export class DashboardDisplay {
       ctx.font = '500 14px "Manrope", sans-serif';
       ctx.fillText(weatherNames[weather], 435, 134);
     }
+
+    // Left / Right automatic turn signal indicator arrows
+    const drawTurnArrow = (ax: number, ay: number, dir: -1 | 1, lit: boolean) => {
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.beginPath();
+      ctx.moveTo(dir * 16, 0);
+      ctx.lineTo(dir * 2, -11);
+      ctx.lineTo(dir * 2, -5);
+      ctx.lineTo(-dir * 14, -5);
+      ctx.lineTo(-dir * 14, 5);
+      ctx.lineTo(dir * 2, 5);
+      ctx.lineTo(dir * 2, 11);
+      ctx.closePath();
+      if (lit) {
+        ctx.fillStyle = '#22c55e';
+        ctx.fill();
+        ctx.strokeStyle = '#86efac';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(148,163,184,0.16)';
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    drawTurnArrow(216, 26, -1, leftBlinkerOn);
+    drawTurnArrow(424, 26, 1, rightBlinkerOn);
+
+    // Front headlights telltale badge
+    ctx.save();
+    const hlX = 248;
+    const hlY = 158;
+    ctx.fillStyle = headlightsOn ? 'rgba(56,189,248,0.2)' : 'rgba(148,163,184,0.08)';
+    ctx.fillRect(hlX - 42, hlY - 12, 84, 20);
+    ctx.strokeStyle = headlightsOn ? '#38bdf8' : 'rgba(148,163,184,0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(hlX - 42, hlY - 12, 84, 20);
+    ctx.fillStyle = headlightsOn ? '#7dd3fc' : '#64748b';
+    ctx.font = '700 11px "Manrope", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(headlightsOn ? '☀ ФАРЫ ВКЛ' : 'ФАРЫ ВЫКЛ', hlX, hlY + 2);
+    ctx.restore();
 
     this.texture.needsUpdate = true;
   }

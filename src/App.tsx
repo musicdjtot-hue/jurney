@@ -63,6 +63,11 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   nearbyRooftopClubName: null,
   isOnRooftopClub: false,
   canHoverExitOnRooftop: false,
+  inWaterZone: false,
+  isUnderwater: false,
+  underwaterDepthM: 0,
+  isSwimming: false,
+  isAtBeach: false,
   insideHangarName: null,
   interiorMode: 'none',
   interiorPose: 'stand',
@@ -102,6 +107,9 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   cabinTempC: 22,
   cabinTintDark: false,
   cabinRoofLight: false,
+  cabinHeadlightsOn: false,
+  turnSignalLeft: false,
+  turnSignalRight: false,
   cabinSeatsReclined: false,
   cabinMonitorOpen: false,
   cabinAudioOn: false,
@@ -638,6 +646,11 @@ export default function App() {
     engineRef.current?.toggleCabinRoofLight();
   }, []);
 
+  const handleToggleCabinHeadlights = useCallback(() => {
+    hapticTap(10);
+    engineRef.current?.toggleCabinHeadlights();
+  }, []);
+
   const handleToggleCabinSeatsRecline = useCallback(() => {
     hapticTap(12);
     engineRef.current?.toggleCabinSeatsRecline();
@@ -1025,6 +1038,7 @@ export default function App() {
         onStartQuestAutopilot={handleStartQuestAutopilot}
         onToggleCabinTint={handleToggleCabinTint}
         onToggleCabinRoofLight={handleToggleCabinRoofLight}
+        onToggleCabinHeadlights={handleToggleCabinHeadlights}
         onToggleCabinSeatsRecline={handleToggleCabinSeatsRecline}
         onToggleCabinMonitor={handleToggleCabinMonitor}
         onToggleCabinAudio={handleToggleCabinAudio}

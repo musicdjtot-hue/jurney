@@ -386,6 +386,9 @@ export interface SimulationSnapshot {
   cabinTempC: number;
   cabinTintDark: boolean;
   cabinRoofLight: boolean;
+  cabinHeadlightsOn: boolean;
+  turnSignalLeft: boolean;
+  turnSignalRight: boolean;
   cabinSeatsReclined: boolean;
   cabinMonitorOpen: boolean;
   cabinAudioOn: boolean;
@@ -422,6 +425,11 @@ export interface SimulationSnapshot {
   nearbyRooftopClubName: string | null;
   isOnRooftopClub: boolean;
   canHoverExitOnRooftop: boolean;
+  inWaterZone?: boolean;
+  isUnderwater?: boolean;
+  underwaterDepthM?: number;
+  isSwimming?: boolean;
+  isAtBeach?: boolean;
   rpg: RpgStateSnapshot;
   toastMessage: string | null;
   saveMeta: SaveMetaSnapshot;

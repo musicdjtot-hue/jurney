@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getActiveSpacePlanets, getPlanetConfig, type PlanetConfig } from './planets';
+import { WATER_SURFACE_Y, type WaterSample } from './world';
 import type {
   ControlInputs,
   PlanetId,
@@ -18,6 +19,30 @@ export interface BuildingFootprint {
 
 const _spaceDir = new THREE.Vector3();
 const _toPlanet = new THREE.Vector3();
+const _carWater: WaterSample = {
+  inWater: false,
+  waterSurfaceY: WATER_SURFACE_Y,
+  bedY: 0,
+  depth: 0,
+  isBeach: false,
+  waterKind: 'none',
+};
+const _walkWater: WaterSample = {
+  inWater: false,
+  waterSurfaceY: WATER_SURFACE_Y,
+  bedY: 0,
+  depth: 0,
+  isBeach: false,
+  waterKind: 'none',
+};
+const _compWater: WaterSample = {
+  inWater: false,
+  waterSurfaceY: WATER_SURFACE_Y,
+  bedY: 0,
+  depth: 0,
+  isBeach: false,
+  waterKind: 'none',
+};
 
 export class VehiclePhysics {
   public readonly position = new THREE.Vector3(0, 0, 0);
@@ -50,6 +75,12 @@ export class VehiclePhysics {
   public companionHeading = 0;
   public companionMoveSpeed = 0;
   public boostTimer = 0;
+
+  public isOverWater = false;
+  public isUnderwater = false;
+  public underwaterDepthM = 0;
+  public isSwimming = false;
+  public companionIsSwimming = false;
 
   public orbitTheta = 0.55;
   public orbitElev = 0.62;
@@ -129,6 +160,8 @@ export class VehiclePhysics {
   public enterVehicle(): boolean {
     if (!this.isWalking) return false;
     this.isWalking = false;
+    this.isSwimming = false;
+    this.companionIsSwimming = false;
     this.activeFloorY = 0;
     this.walkClampRect = null;
     this.walkBob = 0;
@@ -138,7 +171,10 @@ export class VehiclePhysics {
     this.pitchVel = 0;
     this.rollVel = 0;
     if (this.flightState === 'flight') {
-      this.targetFlightAltitude = Math.max(2.5, this.position.y);
+      this.targetFlightAltitude =
+        this.isUnderwater || this.position.y < WATER_SURFACE_Y
+          ? this.position.y
+          : Math.max(2.5, this.position.y);
     }
     return true;
   }
@@ -276,12 +312,17 @@ export class VehiclePhysics {
       offRoad?: boolean;
       winterSnow?: boolean;
       autopilotActive?: boolean;
+      waterSampleFn?: (x: number, z: number, out: WaterSample) => WaterSample;
+      isBridgeFn?: (x: number, z: number) => boolean;
     },
   ): void {
     const delta = Math.min(dt, 0.05);
     const engineRunning = options?.engineRunning ?? true;
 
     if (this.isWalking) {
+      this.isOverWater = false;
+      this.isUnderwater = false;
+      this.underwaterDepthM = 0;
       if (!options?.freezeWalking) {
         this.updateWalking(delta, inputs, elapsed, nearbyBuildings, canWalkAt, options);
       }
@@ -289,14 +330,32 @@ export class VehiclePhysics {
     }
 
     if (this.flightState === 'space') {
+      this.isOverWater = false;
+      this.isUnderwater = false;
+      this.underwaterDepthM = 0;
+      this.isSwimming = false;
+      this.companionIsSwimming = false;
       this.updateSpacePhysics(delta, inputs, elapsed, engineRunning);
       return;
     }
 
     if (this.flightState === 'orbit') {
+      this.isOverWater = false;
+      this.isUnderwater = false;
+      this.underwaterDepthM = 0;
+      this.isSwimming = false;
+      this.companionIsSwimming = false;
       this.updateOrbitPhysics(delta, inputs, elapsed, engineRunning);
       return;
     }
+
+    const wPre = options?.waterSampleFn
+      ? options.waterSampleFn(this.position.x, this.position.z, _carWater)
+      : null;
+    const onBridgePre = Boolean(wPre && options?.isBridgeFn?.(this.position.x, this.position.z));
+    const underwaterPre = Boolean(
+      wPre?.inWater && !onBridgePre && this.position.y < WATER_SURFACE_Y - 0.1,
+    );
 
     if (!engineRunning || inputs.brake) {
       this.boostTimer = 0;
@@ -321,10 +380,14 @@ export class VehiclePhysics {
         : baseRoadMax
       : this.flightState === 'launching' || this.flightState === 'launching_orbit'
         ? 135
-        : boostActive
-          ? 126
-          : 86;
-    const maxReverse = isRoad ? -16 : 0;
+        : underwaterPre
+          ? boostActive
+            ? 62
+            : 42
+          : boostActive
+            ? 126
+            : 86;
+    const maxReverse = isRoad ? -16 : underwaterPre ? -12 : 0;
 
     const speedRatio = Math.abs(this.forwardSpeed) / maxForward;
     const torqueCurve = Math.max(0.25, 1.0 - speedRatio * 0.64);
@@ -348,7 +411,7 @@ export class VehiclePhysics {
     } else if (inputs.brake) {
       if (this.forwardSpeed > 0.6) {
         longitudinalAccel = -brakeDecel;
-      } else if (isRoad && engineRunning) {
+      } else if ((isRoad || underwaterPre) && engineRunning) {
         longitudinalAccel = -12;
       } else {
         this.forwardSpeed = THREE.MathUtils.damp(this.forwardSpeed, 0, 6, delta);
@@ -446,9 +509,11 @@ export class VehiclePhysics {
           -1.6,
           1.6,
         );
+        const minFlightAlt = wPre?.inWater && !onBridgePre ? wPre.bedY + 0.58 : 2.5;
+        const altRate = underwaterPre ? 14 : 26;
         this.targetFlightAltitude = THREE.MathUtils.clamp(
-          this.targetFlightAltitude + climbInput * 26 * delta,
-          2.5,
+          this.targetFlightAltitude + climbInput * altRate * delta,
+          minFlightAlt,
           165,
         );
       }
@@ -475,6 +540,18 @@ export class VehiclePhysics {
       const desiredVy = THREE.MathUtils.clamp(altErr * 1.4, -22, 22);
       this.verticalSpeed = THREE.MathUtils.damp(this.verticalSpeed, desiredVy, 4, delta);
       this.position.y += this.verticalSpeed * delta;
+
+      if (wPre?.inWater && !onBridgePre) {
+        const minBedY = wPre.bedY + 0.58;
+        if (this.position.y < minBedY) {
+          this.position.y = minBedY;
+          if (this.verticalSpeed < 0) this.verticalSpeed = 0;
+        }
+      } else if (this.position.y < 0.45 && this.targetFlightAltitude < 1.8) {
+        this.position.y = wPre?.isBeach ? wPre.bedY : 0;
+        this.verticalSpeed = 0;
+        this.flightState = 'road';
+      }
 
       const flightPitch =
         THREE.MathUtils.clamp(this.verticalSpeed * 0.007, -0.15, 0.15) -
@@ -538,17 +615,31 @@ export class VehiclePhysics {
         this.flightState = 'flight';
       }
     } else if (this.flightState === 'descending') {
-      const alt = this.position.y;
-      const desiredVy = -THREE.MathUtils.clamp(alt * 0.85 + 2.5, 2.2, 32);
+      const hoverTargetY = wPre?.inWater && !onBridgePre ? WATER_SURFACE_Y + 0.36 : 0;
+      const altErr = hoverTargetY - this.position.y;
+      const desiredVy =
+        altErr >= 0
+          ? THREE.MathUtils.clamp(altErr * 1.6 + 2.5, 2.5, 16)
+          : -THREE.MathUtils.clamp(-altErr * 0.85 + 2.5, 2.2, 32);
       this.verticalSpeed = THREE.MathUtils.damp(this.verticalSpeed, desiredVy, 3.8, delta);
       this.position.y += this.verticalSpeed * delta;
 
-      const divePitch = THREE.MathUtils.clamp(this.verticalSpeed * 0.0055, -0.16, 0.02);
+      const divePitch = THREE.MathUtils.clamp(this.verticalSpeed * 0.0055, -0.16, 0.08);
       this.pitch = THREE.MathUtils.damp(this.pitch, divePitch, 4.5, delta);
 
-      if (this.position.y <= 0.08) {
+      if (wPre?.inWater && !onBridgePre && Math.abs(this.position.y - hoverTargetY) <= 0.26) {
+        if (inputs.descend) {
+          this.flightState = 'flight';
+          this.targetFlightAltitude = Math.max(wPre.bedY + 0.62, WATER_SURFACE_Y - 1.8);
+        } else {
+          this.position.y = hoverTargetY;
+          this.verticalSpeed = 0;
+          this.flightState = 'road';
+          this.suspensionHeave = -0.04;
+        }
+      } else if ((!wPre?.inWater || onBridgePre) && this.position.y <= 0.08) {
         const impactVy = this.verticalSpeed;
-        this.position.y = 0;
+        this.position.y = wPre?.isBeach && !onBridgePre ? wPre.bedY : 0;
         this.verticalSpeed = 0;
         this.flightState = 'road';
         this.suspensionHeave = -0.05;
@@ -556,8 +647,22 @@ export class VehiclePhysics {
         this.pitchVel -= 0.28;
       }
     } else {
-      this.position.y = 0;
-      this.verticalSpeed = 0;
+      if (wPre?.inWater && !onBridgePre) {
+        const hoverY = WATER_SURFACE_Y + 0.36 + Math.sin(elapsed * 2.2) * 0.045;
+        this.position.y = THREE.MathUtils.damp(this.position.y, hoverY, 7, delta);
+        this.verticalSpeed = 0;
+        if (inputs.descend || (inputs.pitchAxis ?? 0) < -0.45) {
+          this.flightState = 'flight';
+          this.targetFlightAltitude = Math.max(wPre.bedY + 0.62, WATER_SURFACE_Y - 2.2);
+          this.position.y = Math.min(this.position.y, WATER_SURFACE_Y - 0.16);
+        }
+      } else if (wPre?.isBeach && !onBridgePre) {
+        this.position.y = THREE.MathUtils.damp(this.position.y, wPre.bedY, 12, delta);
+        this.verticalSpeed = 0;
+      } else {
+        this.position.y = THREE.MathUtils.damp(this.position.y, 0, 12, delta);
+        this.verticalSpeed = 0;
+      }
     }
 
     this.spaceFactor = THREE.MathUtils.clamp((this.position.y - 165) / 245, 0, 1);
@@ -615,6 +720,23 @@ export class VehiclePhysics {
             this.pitchVel += Math.min(0.42, impact * 0.015);
           }
         }
+      }
+    }
+
+    const wPost = options?.waterSampleFn
+      ? options.waterSampleFn(this.position.x, this.position.z, _carWater)
+      : null;
+    const onBridgePost = Boolean(wPost && options?.isBridgeFn?.(this.position.x, this.position.z));
+    if (wPost?.inWater && !onBridgePost) {
+      if (this.flightState === 'flight' && this.position.y < WATER_SURFACE_Y - 0.1) {
+        const minBedY = wPost.bedY + 0.58;
+        if (this.position.y < minBedY) {
+          this.position.y = minBedY;
+        }
+        this.isUnderwater = true;
+        this.underwaterDepthM = Number(Math.max(0.1, WATER_SURFACE_Y - this.position.y).toFixed(1));
+      } else if (this.position.y <= WATER_SURFACE_Y + 1.2) {
+        this.isOverWater = true;
       }
     }
   }
@@ -825,6 +947,11 @@ export class VehiclePhysics {
     this.heaveVel = 0;
     this.pitchVel = 0;
     this.rollVel = 0;
+    this.isOverWater = false;
+    this.isUnderwater = false;
+    this.underwaterDepthM = 0;
+    this.isSwimming = false;
+    this.companionIsSwimming = false;
     this.spaceFactor =
       this.flightState === 'space' || this.flightState === 'orbit'
         ? 1
@@ -841,6 +968,8 @@ export class VehiclePhysics {
       holdHands?: boolean;
       skipCarCollision?: boolean;
       clampWalkBounds?: (pos: THREE.Vector3) => void;
+      waterSampleFn?: (x: number, z: number, out: WaterSample) => WaterSample;
+      isBridgeFn?: (x: number, z: number) => boolean;
     },
   ): void {
     this.spaceFactor = 0;
@@ -856,7 +985,13 @@ export class VehiclePhysics {
     this.walkerHeading += turnInput * 2.1 * delta;
 
     const moveInput = (inputs.throttle ? 1 : 0) - (inputs.brake ? 0.72 : 0);
-    const walkSpeed = boostActive ? 8.0 : 4.4;
+    const walkSpeed = this.isSwimming
+      ? boostActive
+        ? 5.2
+        : 3.1
+      : boostActive
+        ? 8.0
+        : 4.4;
     const step = moveInput * walkSpeed;
 
     this.forwardSpeed = Math.abs(step);
@@ -868,14 +1003,18 @@ export class VehiclePhysics {
         this.walkerPos.x = nextX;
         this.walkerPos.z = nextZ;
       }
-      this.walkBob = THREE.MathUtils.damp(
-        this.walkBob,
-        Math.sin(elapsed * (boostActive ? 12.5 : 8.8)) * 0.042,
-        14,
-        delta,
-      );
+      this.walkBob = this.isSwimming
+        ? THREE.MathUtils.damp(this.walkBob, Math.sin(elapsed * 3.6) * 0.028, 8, delta)
+        : THREE.MathUtils.damp(
+            this.walkBob,
+            Math.sin(elapsed * (boostActive ? 12.5 : 8.8)) * 0.042,
+            14,
+            delta,
+          );
     } else {
-      this.walkBob = THREE.MathUtils.damp(this.walkBob, 0, 10, delta);
+      this.walkBob = this.isSwimming
+        ? THREE.MathUtils.damp(this.walkBob, Math.sin(elapsed * 2.1) * 0.02, 6, delta)
+        : THREE.MathUtils.damp(this.walkBob, 0, 10, delta);
     }
 
     // Collide player with buildings / furniture / parked car
@@ -887,6 +1026,24 @@ export class VehiclePhysics {
       this.walkerPos.z = THREE.MathUtils.clamp(this.walkerPos.z, r.z - r.halfD, r.z + r.halfD);
     }
     options?.clampWalkBounds?.(this.walkerPos);
+
+    if (!this.walkClampRect && options?.waterSampleFn) {
+      const pw = options.waterSampleFn(this.walkerPos.x, this.walkerPos.z, _walkWater);
+      const onBridgeW = Boolean(options.isBridgeFn?.(this.walkerPos.x, this.walkerPos.z));
+      if (pw.inWater && !onBridgeW && pw.depth >= 1.08) {
+        this.isSwimming = true;
+        this.walkerPos.y = WATER_SURFACE_Y - 1.08 + Math.sin(elapsed * 2.2) * 0.04;
+      } else {
+        this.isSwimming = false;
+        this.walkerPos.y =
+          !onBridgeW && (pw.inWater || pw.isBeach)
+            ? Math.max(this.activeFloorY, pw.bedY)
+            : this.activeFloorY;
+      }
+    } else {
+      this.isSwimming = false;
+      this.walkerPos.y = this.activeFloorY;
+    }
 
     // Update companion walking alongside the player (closer when holding hands!)
     const wSin = Math.sin(this.walkerHeading);
@@ -936,6 +1093,24 @@ export class VehiclePhysics {
       this.companionPos.z = THREE.MathUtils.clamp(this.companionPos.z, r.z - r.halfD, r.z + r.halfD);
     }
     options?.clampWalkBounds?.(this.companionPos);
+
+    if (!this.walkClampRect && options?.waterSampleFn) {
+      const cw = options.waterSampleFn(this.companionPos.x, this.companionPos.z, _compWater);
+      const onBridgeC = Boolean(options.isBridgeFn?.(this.companionPos.x, this.companionPos.z));
+      if (cw.inWater && !onBridgeC && cw.depth >= 0.95) {
+        this.companionIsSwimming = true;
+        this.companionPos.y = WATER_SURFACE_Y - 0.95 + Math.sin(elapsed * 2.2 + 0.6) * 0.04;
+      } else {
+        this.companionIsSwimming = false;
+        this.companionPos.y =
+          !onBridgeC && (cw.inWater || cw.isBeach)
+            ? Math.max(this.activeFloorY, cw.bedY)
+            : this.activeFloorY;
+      }
+    } else {
+      this.companionIsSwimming = false;
+      this.companionPos.y = this.activeFloorY;
+    }
   }
 
   private resolveWalkObstacles(

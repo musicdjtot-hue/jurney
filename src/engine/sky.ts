@@ -11,6 +11,9 @@ const _nightCloudColor = new THREE.Color('#27334a');
 const _deepSpaceColor = new THREE.Color('#020309');
 const _planetHorizonTint = new THREE.Color();
 const _planetZenithTint = new THREE.Color();
+const _underwaterFogColor = new THREE.Color('#094a63');
+const _underwaterDayColor = new THREE.Color('#0f6d8c');
+const _underwaterNightColor = new THREE.Color('#052333');
 const _lightDir = new THREE.Vector3();
 
 interface SkyPalette {
@@ -389,6 +392,7 @@ export class SkyAtmosphere {
     spaceFactor: number,
     delta: number,
     season: SeasonId = 'summer',
+    submersion = 0,
   ): { nightFactor: number; lightning: number } {
     this.skyElapsed += delta;
     const t = ((timeOfDay % 1) + 1) % 1;
@@ -554,7 +558,25 @@ export class SkyAtmosphere {
       .copy(_horizon)
       .offsetHSL(0, 0, this.lightningFlash * 0.12)
       .lerp(_deepSpaceColor, spaceFactor);
-    this.fog.density = baseFog * (1 - altRelief) * THREE.MathUtils.clamp(1 - spaceFactor * 1.15, 0, 1);
+    let fogDensity = baseFog * (1 - altRelief) * THREE.MathUtils.clamp(1 - spaceFactor * 1.15, 0, 1);
+
+    const sub = THREE.MathUtils.clamp(submersion, 0, 1);
+    if (sub > 0.001) {
+      _underwaterFogColor.copy(_underwaterDayColor).lerp(_underwaterNightColor, this.nightFactor * 0.78);
+      this.fog.color.lerp(_underwaterFogColor, sub);
+      fogDensity = THREE.MathUtils.lerp(fogDensity, 0.024, sub);
+
+      // Underwater caustic teal tint on sky dome and lights
+      this.skyMaterial.uniforms.uZenith.value.lerp(_underwaterNightColor, sub * 0.82);
+      this.skyMaterial.uniforms.uHorizon.value.lerp(_underwaterFogColor, sub * 0.88);
+      this.skyMaterial.uniforms.uGroundGlow.value.lerp(_underwaterNightColor, sub * 0.9);
+      this.sunLight.color.lerp(_underwaterDayColor, sub * 0.45);
+      this.sunLight.intensity *= 1 - sub * 0.48;
+      this.hemiLight.color.lerp(_underwaterDayColor, sub * 0.65);
+      this.hemiLight.groundColor.lerp(_underwaterNightColor, sub * 0.8);
+    }
+
+    this.fog.density = fogDensity;
 
     this.cloudTint
       .copy(_horizon)

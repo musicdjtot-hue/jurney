@@ -251,6 +251,9 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
 export interface CockpitCabinOptions {
   cabinTintDark?: boolean;
   cabinRoofLight?: boolean;
+  cabinHeadlightsOn?: boolean;
+  turnSignalLeftLit?: boolean;
+  turnSignalRightLit?: boolean;
   cabinSeatsReclined?: boolean;
   cabinMonitorOpen?: boolean;
   leftWindowOpen?: boolean;
@@ -265,6 +268,47 @@ export interface CockpitCabinOptions {
   isInRvCabin?: boolean;
   rvPassengerActive?: boolean;
   customGlowHex?: string | null;
+}
+
+function createHeadlightBeamShader(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new THREE.Color('#e0f2fe') },
+      uStrength: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vNormalView = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uStrength;
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      void main() {
+        if (uStrength <= 0.005) discard;
+        // vUv.y = 1.0 at lens origin (z=0), 0.0 at far cone end (z=-24)
+        float distFade = pow(clamp(vUv.y, 0.0, 1.0), 1.55) * smoothstep(1.0, 0.94, vUv.y);
+        float rim = abs(dot(normalize(vNormalView), normalize(vViewPos)));
+        float edgeFade = smoothstep(0.05, 0.72, rim);
+        float alpha = distFade * edgeFade * 0.24 * uStrength;
+        gl_FragColor = vec4(uColor * (0.9 + 0.5 * vUv.y), alpha);
+      }
+    `,
+  });
 }
 
 interface ShowerDropMeta {
@@ -297,8 +341,12 @@ export class CockpitRig {
   private hullPaintMat!: THREE.MeshPhysicalMaterial;
   private wheelRimMat!: THREE.MeshStandardMaterial;
   private wheelTireMat!: THREE.MeshStandardMaterial;
-  private headlightMat!: THREE.MeshBasicMaterial;
+  private headlightMat!: THREE.MeshStandardMaterial;
+  private headlightBeamMat!: THREE.ShaderMaterial;
+  private headlightBeamGroup = new THREE.Group();
   private browLightMat!: THREE.MeshStandardMaterial;
+  private leftBlinkerMat!: THREE.MeshStandardMaterial;
+  private rightBlinkerMat!: THREE.MeshStandardMaterial;
   private underglowGroup = new THREE.Group();
   private spoilerGroup = new THREE.Group();
   private roofRackGroup = new THREE.Group();
@@ -443,17 +491,37 @@ export class CockpitRig {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.headlightMat = new THREE.MeshBasicMaterial({
+    this.headlightMat = new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
-      toneMapped: false,
+      emissive: 0xe0f2fe,
+      emissiveIntensity: 0.35,
+      roughness: 0.14,
+      metalness: 0.18,
     });
     const headlightMat = this.headlightMat;
+    this.headlightBeamMat = createHeadlightBeamShader();
     this.browLightMat = new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       emissive: 0xe0f2fe,
       emissiveIntensity: 0.72,
       roughness: 0.25,
       metalness: 0.15,
+    });
+    this.leftBlinkerMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xff8c00,
+      emissiveIntensity: 0.08,
+      roughness: 0.2,
+      metalness: 0.16,
+      toneMapped: false,
+    });
+    this.rightBlinkerMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xff8c00,
+      emissiveIntensity: 0.08,
+      roughness: 0.2,
+      metalness: 0.16,
+      toneMapped: false,
     });
     const taillightMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
@@ -493,7 +561,10 @@ export class CockpitRig {
       this.rvGlassMat,
       holoGlassMat,
       headlightMat,
+      this.headlightBeamMat,
       this.browLightMat,
+      this.leftBlinkerMat,
+      this.rightBlinkerMat,
       taillightMat,
       accentMat,
       interiorAccentMat,
@@ -885,13 +956,47 @@ export class CockpitRig {
     chinGlow.position.set(0, 0.23, -2.53);
     this.group.add(chinGlow);
 
-    const headlightBarGeo = new THREE.BoxGeometry(0.56, 0.032, 0.06);
+    const headlightBarGeo = new THREE.BoxGeometry(0.56, 0.036, 0.06);
+    const frontBlinkerGeo = new THREE.BoxGeometry(0.18, 0.032, 0.064);
+    const mirrorBlinkerGeo = new THREE.BoxGeometry(0.14, 0.016, 0.022);
+    const fenderBlinkerGeo = new THREE.BoxGeometry(0.024, 0.018, 0.24);
+    const beamConeGeo = new THREE.CylinderGeometry(0.11, 2.35, 24, 18, 1, true);
+    beamConeGeo.rotateX(Math.PI / 2);
+    beamConeGeo.translate(0, 0, -12);
+
     for (const side of [-1, 1]) {
+      const blinkerMat = side < 0 ? this.leftBlinkerMat : this.rightBlinkerMat;
+
       const hl = new THREE.Mesh(headlightBarGeo, headlightMat);
       hl.position.set(side * 0.62, 0.52, -2.48);
       hl.rotation.y = side * -0.24;
       this.group.add(hl);
+
+      const frontBlinker = new THREE.Mesh(frontBlinkerGeo, blinkerMat);
+      frontBlinker.position.set(side * 0.89, 0.52, -2.42);
+      frontBlinker.rotation.y = side * -0.42;
+      this.group.add(frontBlinker);
+
+      const fenderBlinker = new THREE.Mesh(fenderBlinkerGeo, blinkerMat);
+      fenderBlinker.position.set(side * 0.84, 0.725, -1.76);
+      fenderBlinker.rotation.y = side * 0.14;
+      fenderBlinker.rotation.x = 0.07;
+      this.group.add(fenderBlinker);
+
+      const mirrorBlinker = new THREE.Mesh(mirrorBlinkerGeo, blinkerMat);
+      mirrorBlinker.position.set(side * 1.07, 0.885, -0.62);
+      mirrorBlinker.rotation.y = side * -0.22;
+      this.group.add(mirrorBlinker);
+
+      const beamMesh = new THREE.Mesh(beamConeGeo, this.headlightBeamMat);
+      beamMesh.position.set(side * 0.62, 0.52, -2.51);
+      beamMesh.rotation.x = -0.055;
+      beamMesh.renderOrder = 5;
+      this.headlightBeamGroup.add(beamMesh);
     }
+    this.headlightBeamGroup.visible = false;
+    this.group.add(this.headlightBeamGroup);
+    this.disposables.push(frontBlinkerGeo, mirrorBlinkerGeo, fenderBlinkerGeo, beamConeGeo);
 
     // Front lower side skirts & aero wheel arches
     const sideBodyFrontGeo = new THREE.BoxGeometry(0.22, 0.52, 2.35);
@@ -1121,6 +1226,17 @@ export class CockpitRig {
     const taillightBar = new THREE.Mesh(taillightBarGeo, taillightMat);
     taillightBar.position.set(0, 0.72, 4.92);
     this.group.add(taillightBar);
+
+    const rearBlinkerGeo = new THREE.BoxGeometry(0.28, 0.042, 0.045);
+    for (const side of [-1, 1]) {
+      const rearBlinker = new THREE.Mesh(
+        rearBlinkerGeo,
+        side < 0 ? this.leftBlinkerMat : this.rightBlinkerMat,
+      );
+      rearBlinker.position.set(side * 0.86, 0.77, 4.925);
+      this.group.add(rearBlinker);
+    }
+    this.disposables.push(rearBlinkerGeo);
 
     // 4 Modular Repulsor-Turbine Wheels (4 switchable rim/spoke styles)
     const podShroudGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.26, 24);
@@ -1884,6 +2000,8 @@ export class CockpitRig {
     }
 
     this.headlightMat.color.set(cfg.headlightColor);
+    this.headlightMat.emissive.set(cfg.headlightColor);
+    this.headlightBeamMat.uniforms.uColor.value.set(cfg.headlightColor);
     this.browLightMat.color.set(cfg.headlightColor);
     this.browLightMat.emissive.set(cfg.headlightColor);
 
@@ -2008,6 +2126,9 @@ export class CockpitRig {
   ): void {
     const tintDark = Boolean(cabinOpts?.cabinTintDark);
     const roofLightOn = Boolean(cabinOpts?.cabinRoofLight);
+    const headlightsOn = Boolean(cabinOpts?.cabinHeadlightsOn);
+    const leftBlinkerLit = Boolean(cabinOpts?.turnSignalLeftLit);
+    const rightBlinkerLit = Boolean(cabinOpts?.turnSignalRightLit);
     const seatsReclined = Boolean(cabinOpts?.cabinSeatsReclined);
     const monitorOpen = Boolean(cabinOpts?.cabinMonitorOpen);
     const leftWinOpen = Boolean(cabinOpts?.leftWindowOpen);
@@ -2296,7 +2417,30 @@ export class CockpitRig {
       inOrbit,
       planetName,
       !cabinOpts?.isInRvCabin,
+      headlightsOn,
+      leftBlinkerLit,
+      rightBlinkerLit,
     );
+
+    const beamActive = headlightsOn && !inSpace && !inOrbit;
+    this.headlightMat.emissiveIntensity = THREE.MathUtils.damp(
+      this.headlightMat.emissiveIntensity,
+      headlightsOn ? 3.8 : 0.25,
+      10,
+      delta,
+    );
+    const targetBeam = beamActive ? 1.0 : 0.0;
+    const curBeam = THREE.MathUtils.damp(
+      this.headlightBeamMat.uniforms.uStrength.value,
+      targetBeam,
+      10,
+      delta,
+    );
+    this.headlightBeamMat.uniforms.uStrength.value = curBeam;
+    this.headlightBeamGroup.visible = curBeam > 0.015;
+
+    this.leftBlinkerMat.emissiveIntensity = leftBlinkerLit ? 3.8 : 0.08;
+    this.rightBlinkerMat.emissiveIntensity = rightBlinkerLit ? 3.8 : 0.08;
   }
 
   public applyCompanionOutfit(

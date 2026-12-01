@@ -118,6 +118,7 @@ export interface GameSaveData {
   unlockedThemes: CabinThemeId[];
   cabinTintDark?: boolean;
   cabinRoofLight?: boolean;
+  cabinHeadlightsOn?: boolean;
   cabinSeatsReclined?: boolean;
   cabinMonitorOpen?: boolean;
   engineRunning?: boolean;

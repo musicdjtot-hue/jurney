@@ -491,18 +491,38 @@ export const RpgInventoryModal: React.FC<RpgInventoryModalProps> = ({
             className="pointer-events-none absolute inset-0 w-full h-full opacity-35"
             preserveAspectRatio="xMidYMid meet"
           >
-            <circle cx="130" cy="46" r="22" fill="#46311d" />
-            <rect x="120" y="64" width="20" height="16" fill="#46311d" />
-            <path d="M72 86 Q130 72 188 86 L194 128 L170 198 L90 198 L66 128 Z" fill="#46311d" />
-            <path d="M72 90 L42 158 L40 245 L62 248 L66 168 L84 122 Z" fill="#46311d" />
-            <path d="M188 90 L218 158 L220 245 L198 248 L194 168 L176 122 Z" fill="#46311d" />
-            <path d="M90 198 L126 198 L122 332 L84 332 Z" fill="#46311d" />
-            <path d="M134 198 L170 198 L176 332 L138 332 Z" fill="#46311d" />
+            {activeTarget === 'companion' ? (
+              <>
+                <circle cx="130" cy="46" r="20" fill="#46311d" />
+                <path d="M112 36 Q104 68 98 112 Q110 88 122 70 Z" fill="#46311d" />
+                <path d="M148 36 Q156 68 162 112 Q150 88 138 70 Z" fill="#46311d" />
+                <rect x="122" y="64" width="16" height="16" fill="#46311d" />
+                <path d="M84 88 Q130 76 176 88 Q182 116 158 148 Q152 168 176 202 Q130 214 84 202 Q108 168 102 148 Q78 116 84 88 Z" fill="#46311d" />
+                <path d="M84 90 L58 158 L54 242 L70 245 L75 166 L94 118 Z" fill="#46311d" />
+                <path d="M176 90 L202 158 L206 242 L190 245 L185 166 L166 118 Z" fill="#46311d" />
+                <path d="M86 202 L126 206 L121 334 L94 334 Z" fill="#46311d" />
+                <path d="M134 206 L174 202 L166 334 L139 334 Z" fill="#46311d" />
+              </>
+            ) : (
+              <>
+                <circle cx="130" cy="46" r="22" fill="#46311d" />
+                <rect x="120" y="64" width="20" height="16" fill="#46311d" />
+                <path d="M72 86 Q130 72 188 86 L194 128 L170 198 L90 198 L66 128 Z" fill="#46311d" />
+                <path d="M72 90 L42 158 L40 245 L62 248 L66 168 L84 122 Z" fill="#46311d" />
+                <path d="M188 90 L218 158 L220 245 L198 248 L194 168 L176 122 Z" fill="#46311d" />
+                <path d="M90 198 L126 198 L122 332 L84 332 Z" fill="#46311d" />
+                <path d="M134 198 L170 198 L176 332 L138 332 Z" fill="#46311d" />
+              </>
+            )}
           </svg>
 
           <div className="relative z-10 flex items-center justify-between mb-2">
             <span className="px-2 py-0.5 rounded bg-[#23170d]/85 border border-[#8b683e]/80 text-[10px] font-semibold tracking-wide text-amber-100">
-              {activeTarget === 'player' ? 'Игрок · 13 слотов' : 'Спутница · 14 слотов'}
+              {activeTarget === 'player'
+                ? 'Игрок · 13 слотов'
+                : !equipped.torso && !equipped.legs
+                  ? 'Спутница · В купальнике'
+                  : 'Спутница · 14 слотов'}
             </span>
             {hasMythic && (
               <span className="px-2 py-0.5 rounded bg-orange-900/90 border border-orange-400 text-[10px] font-semibold text-orange-100">

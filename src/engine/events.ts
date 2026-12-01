@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getActiveSpacePlanets, getPlanetConfig } from './planets';
+import type { ChunkZoneType } from './world';
 import type {
   ActiveQuestSnapshot,
   BiomeId,
@@ -815,7 +816,7 @@ export class QuestManager {
     flightState: VehicleFlightState,
     isWalking: boolean,
     walkSpeed: number,
-    zoneType: 'city' | 'park' | 'fields' | 'viaduct',
+    zoneType: ChunkZoneType,
     landmarks: WorldLandmark[],
     timeOfDay = 0.5,
   ): void {

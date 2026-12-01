@@ -20,6 +20,10 @@ export interface AudioFrameInput {
   boostActive: boolean;
   insideHangar: boolean;
   planetBiome: string;
+  inWaterZone?: boolean;
+  isUnderwater?: boolean;
+  underwaterDepthM?: number;
+  isSwimming?: boolean;
   delta: number;
   elapsed: number;
 }
@@ -395,6 +399,10 @@ export class AmbientCabinAudio {
           // Outside idling car sounds quieter and slightly farther
           baseVol *= 0.42;
           filterCutoff *= 1.15;
+        } else if (state.isUnderwater) {
+          // Muffled submarine hum when submerged
+          baseVol *= 0.92;
+          filterCutoff = Math.min(filterCutoff, 210);
         } else if (state.windowOpen) {
           baseVol *= 1.15;
           filterCutoff *= 1.25;
@@ -444,29 +452,41 @@ export class AmbientCabinAudio {
         const targetCityVol = (cityBase * altFade + speedWind) * outsidePresence * (state.insideHangar ? 0.45 : 1);
 
         // Acoustic lowpass opens when window is open or walking outside
-        let targetCityFreq = state.isWalking
-          ? isCityZone
-            ? 2150
-            : 1250
-          : state.windowOpen
+        let targetCityFreq = state.isUnderwater
+          ? 210
+          : state.isWalking
             ? isCityZone
-              ? 1550
-              : 980
-            : 255;
+              ? 2150
+              : 1250
+            : state.windowOpen
+              ? isCityZone
+                ? 1550
+                : 980
+              : 255;
 
         // Subtle urban traffic breath modulation when outside or window open in city
-        if (isCityZone && (state.isWalking || state.windowOpen) && state.elapsed >= this.nextTrafficSweepTime) {
+        if (
+          !state.isUnderwater &&
+          isCityZone &&
+          (state.isWalking || state.windowOpen) &&
+          state.elapsed >= this.nextTrafficSweepTime
+        ) {
           this.nextTrafficSweepTime = state.elapsed + 5.5 + (Math.sin(state.elapsed * 1.7) + 1) * 3.2;
           targetCityFreq += 480;
         }
 
+        const underwaterCityScale = state.isUnderwater ? 0.38 : 1;
         this.cityFilter.frequency.setTargetAtTime(targetCityFreq, now, 0.22);
-        this.cityGain.gain.setTargetAtTime(targetCityVol, now, 0.2);
+        this.cityGain.gain.setTargetAtTime(targetCityVol * underwaterCityScale, now, 0.2);
 
-        // Weather audio (rain / storm / snow wind)
+        // Weather / surf / underwater audio
         let weatherBase = 0;
         let weatherFreq = 750;
-        if (!state.insideHangar) {
+        if (state.isUnderwater) {
+          // Deep tranquil underwater current murmur
+          weatherBase = 0.068 + Math.min(0.05, (state.speedKmh / 140) * 0.05);
+          weatherFreq = 260;
+        } else if (!state.insideHangar) {
           if (state.weather === 'rain') {
             weatherBase = 0.095 * state.weatherBlend;
             weatherFreq = state.isWalking ? 2250 : state.windowOpen ? 1650 : 340;
@@ -484,15 +504,25 @@ export class AmbientCabinAudio {
             weatherBase = 0.018 * state.weatherBlend;
             weatherFreq = 520;
           }
+
+          if (state.zoneType === 'beach' || state.zoneType === 'ocean' || state.inWaterZone) {
+            const surfWave = 0.038 + 0.018 * Math.sin(state.elapsed * 0.72);
+            weatherBase = Math.max(weatherBase, surfWave);
+            weatherFreq = state.isWalking || state.windowOpen ? 640 : 250;
+          }
         }
 
         this.weatherFilter.frequency.setTargetAtTime(weatherFreq, now, 0.22);
-        this.weatherGain.gain.setTargetAtTime(weatherBase * outsidePresence, now, 0.22);
+        this.weatherGain.gain.setTargetAtTime(
+          state.isUnderwater ? weatherBase : weatherBase * outsidePresence,
+          now,
+          0.22,
+        );
       }
     }
 
-    // --- 4. SOFT ORGANIC FOOTSTEPS WHEN WALKING ---
-    if (state.isWalking && state.speedKmh > 1.2) {
+    // --- 4. SOFT ORGANIC FOOTSTEPS WHEN WALKING (suppressed when swimming) ---
+    if (state.isWalking && !state.isSwimming && state.speedKmh > 1.2) {
       const stepFreq = state.boostActive ? 3.2 : 2.05;
       this.footstepAccum += state.delta * stepFreq;
       if (this.footstepAccum >= 1) {
@@ -852,6 +882,26 @@ export class AmbientCabinAudio {
       gain.connect(this.sfxBus);
       osc.start(now);
       osc.stop(now + 0.32);
+    } catch {
+      // Ignore
+    }
+  }
+
+  public playTurnSignalTick(lit: boolean): void {
+    if (!this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(lit ? 890 : 710, now);
+      gain.gain.setValueAtTime(0.0005, now);
+      gain.gain.linearRampToValueAtTime(0.015, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0003, now + 0.022);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(now);
+      osc.stop(now + 0.025);
     } catch {
       // Ignore
     }

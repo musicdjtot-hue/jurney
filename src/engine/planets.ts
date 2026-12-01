@@ -179,6 +179,21 @@ export function getPlanetLandingSites(planetId: PlanetId): LandingSite[] {
         screenY: 0,
         inFront: true,
       },
+      {
+        id: 'earth_beach',
+        name: 'Пляж · Солнечная бухта',
+        subtitle: 'Лазурный океан, пальмы и вечное тёплое лето',
+        x: 604,
+        z: 0,
+        approachX: 350,
+        approachZ: -8.5,
+        lookAtX: 760,
+        lookAtZ: 0,
+        accentHex: '#06b6d4',
+        screenX: 0,
+        screenY: 0,
+        inFront: true,
+      },
     ];
   }
 
@@ -244,6 +259,21 @@ export function getPlanetLandingSites(planetId: PlanetId): LandingSite[] {
         screenY: 0,
         inFront: true,
       },
+      {
+        id: 'coruscant_beach',
+        name: 'Пляж · Лазурный берег',
+        subtitle: 'Золотой песок, океан, пальмы и ясное лето',
+        x: 604,
+        z: 0,
+        approachX: 350,
+        approachZ: -8.5,
+        lookAtX: 760,
+        lookAtZ: 0,
+        accentHex: '#06b6d4',
+        screenX: 0,
+        screenY: 0,
+        inFront: true,
+      },
     ];
   }
 
@@ -304,6 +334,21 @@ export function getPlanetLandingSites(planetId: PlanetId): LandingSite[] {
       lookAtX: -320,
       lookAtZ: 320,
       accentHex: '#fbbf24',
+      screenX: 0,
+      screenY: 0,
+      inFront: true,
+    },
+    {
+      id: `${cfg.id}_beach`,
+      name: 'Пляж · Солнечный берег',
+      subtitle: 'Тёплое побережье океана · Всегда лето и ясно',
+      x: 604,
+      z: 0,
+      approachX: 350,
+      approachZ: -8.5,
+      lookAtX: 760,
+      lookAtZ: 0,
+      accentHex: '#06b6d4',
       screenX: 0,
       screenY: 0,
       inFront: true,
@@ -925,7 +970,7 @@ interface PooledPlanetSlot {
 }
 
 const MAX_SPACE_SLOTS = 24;
-const MAX_ORBIT_BEACONS = 6;
+const MAX_ORBIT_BEACONS = 8;
 const _beaconPos = new THREE.Vector3();
 const _beaconNormal = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
