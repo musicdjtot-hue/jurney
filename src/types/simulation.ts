@@ -118,6 +118,17 @@ export interface SpecialSpotInfo {
   z: number;
 }
 
+export type CitySpotKind = 'city_kiosk' | 'conspiracy_terminal' | 'street_informant';
+
+export interface CitySpotInfo {
+  id: string;
+  kind: CitySpotKind;
+  name: string;
+  actionLabel: string;
+  x: number;
+  z: number;
+}
+
 export type QuestKind =
   | 'delivery'
   | 'cloud_glide'
@@ -367,6 +378,7 @@ export interface SimulationSnapshot {
   nearbyObservatoryName: string | null;
   nearbySerbosName: string | null;
   nearbySpecialSpot: SpecialSpotInfo | null;
+  nearbyCitySpot: CitySpotInfo | null;
   insideHangarName: string | null;
   interiorMode: InteriorMode;
   interiorPose: InteriorPose;
@@ -391,6 +403,7 @@ export interface SimulationSnapshot {
   turnSignalRight: boolean;
   cabinSeatsReclined: boolean;
   cabinMonitorOpen: boolean;
+  cabinWipersOn: boolean;
   cabinAudioOn: boolean;
   engineRunning: boolean;
   audioSettings: AudioSettings;

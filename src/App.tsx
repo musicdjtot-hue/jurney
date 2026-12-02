@@ -60,6 +60,7 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   nearbyObservatoryName: null,
   nearbySerbosName: null,
   nearbySpecialSpot: null,
+  nearbyCitySpot: null,
   nearbyRooftopClubName: null,
   isOnRooftopClub: false,
   canHoverExitOnRooftop: false,
@@ -112,6 +113,7 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   turnSignalRight: false,
   cabinSeatsReclined: false,
   cabinMonitorOpen: false,
+  cabinWipersOn: false,
   cabinAudioOn: false,
   engineRunning: true,
   audioSettings: DEFAULT_AUDIO_SETTINGS,
@@ -428,6 +430,30 @@ export default function App() {
   const handleInteractSpecialSpot = useCallback(() => {
     hapticTap(14);
     engineRef.current?.interactNearbySpecialSpot();
+  }, []);
+
+  const handleInteractCitySpot = useCallback(() => {
+    hapticTap(12);
+    engineRef.current?.interactNearbyCitySpot();
+  }, []);
+
+  const handleToggleCabinWipers = useCallback(() => {
+    hapticTap(10);
+    engineRef.current?.toggleCabinWipers();
+  }, []);
+
+  const handleSetCameraZoom = useCallback((zoom: number) => {
+    engineRef.current?.setCameraZoom(zoom);
+  }, []);
+
+  const handleCaptureCameraPhoto = useCallback(() => {
+    hapticTap(14);
+    return engineRef.current?.captureCameraPhoto() ?? null;
+  }, []);
+
+  const handleSummonVehicle = useCallback(() => {
+    hapticTap(16);
+    engineRef.current?.summonVehicleToPlayer();
   }, []);
 
   const handleEnterRvCabin = useCallback(() => {
@@ -1041,7 +1067,12 @@ export default function App() {
         onToggleCabinHeadlights={handleToggleCabinHeadlights}
         onToggleCabinSeatsRecline={handleToggleCabinSeatsRecline}
         onToggleCabinMonitor={handleToggleCabinMonitor}
+        onToggleCabinWipers={handleToggleCabinWipers}
         onToggleCabinAudio={handleToggleCabinAudio}
+        onSetCameraZoom={handleSetCameraZoom}
+        onCaptureCameraPhoto={handleCaptureCameraPhoto}
+        onSummonVehicle={handleSummonVehicle}
+        onInteractCitySpot={handleInteractCitySpot}
         onToggleEngineIgnition={handleToggleEngineIgnition}
         onUpdateAudioSettings={handleUpdateAudioSettings}
         onToggleAudioMute={handleToggleAudioMute}

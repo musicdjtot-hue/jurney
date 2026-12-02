@@ -4,7 +4,7 @@ import type { RpgEquipMap } from '../types/simulation';
 const FACE_PHOTO_URL =
   (typeof window !== 'undefined' &&
     (window as unknown as { __COMPANION_FACE_DATA_URI__?: string }).__COMPANION_FACE_DATA_URI__) ||
-  '/assets/aistudio/1791008464301_391386f9.jpg';
+  '/assets/aistudio/IMG_20251108_1404042_3246a7c8.jpg';
 
 function paintFallbackFace(ctx: CanvasRenderingContext2D): void {
   const skinGrad = ctx.createRadialGradient(256, 250, 50, 256, 256, 280);
@@ -86,19 +86,19 @@ function acquireSharedFaceTexture(maxAnisotropy: number): {
       off.height = 512;
       const octx = off.getContext('2d')!;
 
-      // Crop strictly the full human face (hairline to chin, cheek to cheek) at true 0.694 portrait aspect
-      const sx = w * 0.262;
-      const sy = h * 0.232;
-      const sw = w * 0.496;
-      const sh = h * 0.402;
+      // Crop strictly the full human face (hairline to chin, cheek to cheek) from the portrait photo
+      const sx = w * 0.06;
+      const sy = h * 0.13;
+      const sw = w * 0.88;
+      const sh = h * 0.815;
       octx.drawImage(img, sx, sy, sw, sh, 0, 0, 512, 512);
 
-      let skinCenter = 'rgb(218,162,126)';
-      let skinMid = 'rgb(210,150,114)';
-      let skinEdge = 'rgb(198,136,100)';
+      let skinCenter = 'rgb(218,166,130)';
+      let skinMid = 'rgb(208,152,116)';
+      let skinEdge = 'rgb(194,136,102)';
       try {
-        const leftSample = octx.getImageData(125, 275, 24, 24).data;
-        const rightSample = octx.getImageData(363, 275, 24, 24).data;
+        const leftSample = octx.getImageData(124, 272, 24, 24).data;
+        const rightSample = octx.getImageData(364, 272, 24, 24).data;
         let rSum = 0;
         let gSum = 0;
         let bSum = 0;
@@ -108,12 +108,12 @@ function acquireSharedFaceTexture(maxAnisotropy: number): {
           gSum += leftSample[i + 1] + rightSample[i + 1];
           bSum += leftSample[i + 2] + rightSample[i + 2];
         }
-        const r = Math.round((rSum / pxCount) * 0.65 + 213 * 0.35);
-        const g = Math.round((gSum / pxCount) * 0.65 + 150 * 0.35);
-        const b = Math.round((bSum / pxCount) * 0.65 + 112 * 0.35);
+        const r = Math.round((rSum / pxCount) * 0.72 + 213 * 0.28);
+        const g = Math.round((gSum / pxCount) * 0.72 + 150 * 0.28);
+        const b = Math.round((bSum / pxCount) * 0.72 + 112 * 0.28);
         skinCenter = `rgb(${Math.min(255, r + 6)},${Math.min(255, g + 5)},${Math.min(255, b + 4)})`;
         skinMid = `rgb(${r},${g},${b})`;
-        skinEdge = `rgb(${Math.max(0, r - 12)},${Math.max(0, g - 12)},${Math.max(0, b - 12)})`;
+        skinEdge = `rgb(${Math.max(0, r - 14)},${Math.max(0, g - 14)},${Math.max(0, b - 14)})`;
       } catch {
         // Fallback warm golden-tan skin palette
       }
@@ -125,22 +125,22 @@ function acquireSharedFaceTexture(maxAnisotropy: number): {
       ctx.fillStyle = baseGrad;
       ctx.fillRect(0, 0, 512, 512);
 
-      // Keep the entire face opaque (forehead, cheeks, jawline, chin) and feather only the outer perimeter
+      // Keep forehead, eyes, nose, cheeks, lips, and chin crisp while feathering outer hair/background corners
       octx.save();
       octx.globalCompositeOperation = 'destination-in';
-      octx.translate(256, 256);
-      octx.scale(1, 1.12);
-      const maskGrad = octx.createRadialGradient(0, 0, 170, 0, 0, 248);
+      octx.translate(256, 260);
+      octx.scale(0.92, 1.06);
+      const maskGrad = octx.createRadialGradient(0, 0, 170, 0, 0, 246);
       maskGrad.addColorStop(0, 'rgba(0,0,0,1)');
-      maskGrad.addColorStop(0.76, 'rgba(0,0,0,0.98)');
-      maskGrad.addColorStop(0.92, 'rgba(0,0,0,0.68)');
+      maskGrad.addColorStop(0.76, 'rgba(0,0,0,0.97)');
+      maskGrad.addColorStop(0.9, 'rgba(0,0,0,0.58)');
       maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
       octx.fillStyle = maskGrad;
-      octx.fillRect(-256, -256, 512, 512);
+      octx.fillRect(-320, -320, 640, 640);
       octx.restore();
 
-      // Draw full face at natural 0.715 portrait aspect inside front-face UV region (80..432 x 10..502)
-      ctx.drawImage(off, 80, 10, 352, 492);
+      // Draw full portrait face at exact 0.667 crop aspect inside front-face UV box (92..420 x 10..502)
+      ctx.drawImage(off, 92, 10, 328, 492);
       tex.needsUpdate = true;
     };
     img.src = FACE_PHOTO_URL;
@@ -197,23 +197,26 @@ function createCompanionPalette(maxAnisotropy: number): CompanionPalette {
   });
   const headFaceMat = new THREE.MeshStandardMaterial({
     map: faceHandle.texture,
-    roughness: 0.54,
-    metalness: 0.01,
+    emissiveMap: faceHandle.texture,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 0.14,
+    roughness: 0.56,
+    metalness: 0.0,
   });
-  // Long wavy honey-chestnut / sun-lit brown hair matching beach photo
+  // Long sleek chestnut-brown hair matching the portrait photo
   const hairMat = new THREE.MeshStandardMaterial({
-    color: 0x866240,
-    roughness: 0.52,
+    color: 0x6f533c,
+    roughness: 0.5,
     metalness: 0.06,
   });
   const hairHighlightMat = new THREE.MeshStandardMaterial({
-    color: 0xb1875a,
+    color: 0x937254,
     roughness: 0.46,
     metalness: 0.06,
   });
   const hairDeepMat = new THREE.MeshStandardMaterial({
-    color: 0x62442a,
-    roughness: 0.56,
+    color: 0x4f3827,
+    roughness: 0.54,
     metalness: 0.05,
   });
   // Black triangle string bikini base
@@ -307,52 +310,122 @@ function createCompanionPalette(maxAnisotropy: number): CompanionPalette {
 function buildHeadAndHair(p: CompanionPalette): THREE.Group {
   const headPivot = new THREE.Group();
 
-  // Natural slender oval human head with gentle jaw/chin taper, directly oriented (-Z front)
-  const headGeo = new THREE.SphereGeometry(0.098, 40, 32);
-  headGeo.scale(0.755, 1.15, 0.96);
+  // High-resolution sculpted human head (-Z front) matched anatomically to photo facial landmarks
+  const headGeo = new THREE.SphereGeometry(0.098, 60, 48);
+  headGeo.scale(0.74, 1.16, 0.95);
   const headPos = headGeo.getAttribute('position');
   const headUv = headGeo.getAttribute('uv');
-  const maxHeadY = 0.098 * 1.15;
+  const maxHeadX = 0.098 * 0.74;
+  const maxHeadY = 0.098 * 1.16;
+  const gauss2 = (dx: number, rx: number, dy: number, ry: number): number =>
+    Math.exp(-((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)));
+
   for (let i = 0; i < headPos.count; i++) {
     let vx = headPos.getX(i);
-    const vy = headPos.getY(i);
+    let vy = headPos.getY(i);
     let vz = headPos.getZ(i);
     if (vy < 0) {
       const t = THREE.MathUtils.clamp(-vy / maxHeadY, 0, 1);
-      const jawTaper = 1 - 0.22 * Math.pow(t, 1.65);
+      const jawTaper = 1 - 0.21 * Math.pow(t, 1.62);
       vx *= jawTaper;
-      headPos.setX(i, vx);
       if (vz < 0) {
-        vz *= 1 - 0.12 * Math.pow(t, 1.8);
-        headPos.setZ(i, vz);
+        vz *= 1 - 0.1 * Math.pow(t, 1.85);
       }
     }
 
-    // Undistorted orthographic front projection matching 1:1 human photo proportions
-    const nx = vx / 0.074;
+    const nx = vx / maxHeadX;
     const ny = vy / maxHeadY;
-    const backPush = vz > 0 ? THREE.MathUtils.clamp(vz / 0.045, 0, 1) : 0;
-    const uEdge = vx >= 0 ? 0.015 : 0.985;
-    const uFront = THREE.MathUtils.clamp(0.5 - nx * 0.344, 0.015, 0.985);
+    const rawVz = vz;
+
+    // Anatomical front-hemisphere facial sculpting (negative Z = forward toward viewer)
+    if (rawVz < 0) {
+      const frontMask = THREE.MathUtils.clamp(-rawVz / 0.032, 0, 1);
+      const absNx = Math.abs(nx);
+      const noseCenterX = nx - 0.015;
+
+      // Forehead gentle convexity & brow ridge
+      const foreheadDome = gauss2(nx, 0.64, ny - 0.5, 0.34) * 0.0024;
+      const browRidge =
+        gauss2(absNx - 0.34, 0.24, ny - 0.18, 0.085) * 0.0038 +
+        gauss2(noseCenterX, 0.14, ny - 0.15, 0.08) * 0.0022;
+
+      // Eye socket indentations around both eyes (orbital hollows)
+      const eyeSocketL = gauss2(nx - 0.37, 0.175, ny - 0.015, 0.125);
+      const eyeSocketR = gauss2(nx + 0.35, 0.175, ny - 0.03, 0.125);
+      const eyeHollow = (eyeSocketL + eyeSocketR) * -0.0056;
+
+      // Prominent nose bridge, rounded tip, and subtle nostril wings projecting forward (-Z)
+      const bridgeProfile =
+        ny > -0.35 && ny < 0.12
+          ? THREE.MathUtils.smoothstep(ny, 0.12, -0.04) *
+            THREE.MathUtils.smoothstep(ny, -0.38, -0.22)
+          : 0;
+      const noseBridge =
+        Math.exp(-(noseCenterX * noseCenterX) / (0.11 * 0.11)) * bridgeProfile * 0.0105;
+      const noseTip = gauss2(noseCenterX, 0.125, ny + 0.31, 0.115) * 0.015;
+      const nostrils =
+        (gauss2(nx - 0.135, 0.085, ny + 0.33, 0.075) +
+          gauss2(nx + 0.11, 0.085, ny + 0.33, 0.075)) *
+        0.0046;
+
+      // Cheekbones & soft cheek fullness
+      const cheeks = gauss2(absNx - 0.48, 0.24, ny + 0.17, 0.18) * 0.004;
+
+      // Mouth mound, upper/lower lip fullness, and mentolabial crease
+      const mouthMound = gauss2(noseCenterX, 0.29, ny + 0.54, 0.15) * 0.0034;
+      const upperLip = gauss2(noseCenterX, 0.21, ny + 0.49, 0.055) * 0.0035;
+      const lipPartCrease = gauss2(noseCenterX, 0.19, ny + 0.535, 0.03) * -0.0014;
+      const lowerLip = gauss2(noseCenterX, 0.19, ny + 0.575, 0.055) * 0.0032;
+      const chinCrease = gauss2(noseCenterX, 0.22, ny + 0.69, 0.065) * -0.0026;
+
+      // Forward sculpted chin prominence & subtle vertical chin drop
+      const chinForward = gauss2(noseCenterX, 0.24, ny + 0.84, 0.125) * 0.0068;
+      vy -= gauss2(noseCenterX, 0.22, ny + 0.88, 0.11) * 0.0018 * frontMask;
+
+      const deltaZ =
+        foreheadDome +
+        browRidge +
+        eyeHollow +
+        noseBridge +
+        noseTip +
+        nostrils +
+        cheeks +
+        mouthMound +
+        upperLip +
+        lipPartCrease +
+        lowerLip +
+        chinCrease +
+        chinForward;
+
+      vz -= deltaZ * frontMask;
+    }
+
+    headPos.setXYZ(i, vx, vy, vz);
+
+    // Undistorted orthographic front projection computed from base head coordinates so sculpted relief never warps the photo
+    const backPush = rawVz > 0 ? THREE.MathUtils.clamp(rawVz / 0.04, 0, 1) : 0;
+    const uEdge = vx >= 0 ? 0.02 : 0.98;
+    const uFront = THREE.MathUtils.clamp(0.5 - nx * 0.32, 0.02, 0.98);
     const u = THREE.MathUtils.lerp(uFront, uEdge, backPush);
-    const v = THREE.MathUtils.clamp(0.02 + ((ny + 0.96) / 1.8) * 0.96, 0.015, 0.985);
+    const v = THREE.MathUtils.clamp(0.02 + ((ny + 0.96) / 1.84) * 0.96, 0.02, 0.98);
     headUv.setXY(i, u, v);
   }
+  headPos.needsUpdate = true;
   headUv.needsUpdate = true;
   headGeo.computeVertexNormals();
   const head = new THREE.Mesh(headGeo, p.headFaceMat);
   headPivot.add(head);
 
   // Sleek crown hair cap sitting cleanly above the forehead hairline
-  const crownGeo = new THREE.SphereGeometry(0.101, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.54);
-  crownGeo.scale(0.79, 1.14, 1.01);
+  const crownGeo = new THREE.SphereGeometry(0.101, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  crownGeo.scale(0.78, 1.12, 1.0);
   const crown = new THREE.Mesh(crownGeo, p.hairMat);
-  crown.position.set(0, 0.013, 0.016);
-  crown.rotation.x = 0.42;
+  crown.position.set(0, 0.026, 0.022);
+  crown.rotation.x = 0.48;
   headPivot.add(crown);
 
   const napeFillGeo = new THREE.SphereGeometry(0.092, 16, 12);
-  napeFillGeo.scale(0.79, 1.08, 0.92);
+  napeFillGeo.scale(0.78, 1.08, 0.92);
   const napeFill = new THREE.Mesh(napeFillGeo, p.hairDeepMat);
   napeFill.position.set(0, -0.018, 0.028);
   headPivot.add(napeFill);
@@ -378,8 +451,8 @@ function buildHeadAndHair(p: CompanionPalette): THREE.Group {
   // Smooth center-parted hairline strands framing temples & cheeks flush with the head
   for (const side of [-1, 1]) {
     const frontCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.012, 0.112, -0.04),
-      new THREE.Vector3(side * 0.064, 0.076, -0.044),
+      new THREE.Vector3(side * 0.012, 0.114, -0.036),
+      new THREE.Vector3(side * 0.068, 0.078, -0.038),
       new THREE.Vector3(side * 0.079, 0.012, -0.014),
       new THREE.Vector3(side * 0.09, -0.11, 0.014),
       new THREE.Vector3(side * 0.086, -0.23, -0.012),

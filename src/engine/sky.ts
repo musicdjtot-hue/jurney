@@ -264,19 +264,11 @@ export class SkyAtmosphere {
           }
 
           if (uFlatDome > 0.5) {
-            // Flat Earth visible Moon & subtle firmament dome lattice overhead
+            // Flat Earth visible Moon under an invisible firmament dome
             float emDot = max(dot(dir, normalize(uEarthMoonDir)), 0.0);
             float emHalo = pow(emDot, 24.0) * 0.25 * (1.0 - uOvercast * 0.7) * atmoVis;
             float emCore = smoothstep(0.9984, 0.9993, emDot) * (1.0 - uOvercast * 0.85) * atmoVis;
             sky += vec3(0.86, 0.93, 1.0) * (emHalo + emCore * 1.35);
-
-            if (h > 0.05) {
-              float az = atan(dir.z, dir.x);
-              float meridians = smoothstep(0.985, 0.998, abs(cos(az * 6.0))) * smoothstep(0.05, 0.45, h);
-              float rings = smoothstep(0.988, 0.999, abs(cos(h * 18.0))) * smoothstep(0.06, 0.5, h);
-              float domeGrid = clamp(meridians + rings, 0.0, 1.0) * 0.11 * atmoVis;
-              sky += vec3(0.45, 0.78, 1.0) * domeGrid;
-            }
           } else if (uNightFactor > 0.02) {
             vec3 moon1Dir = normalize(vec3(-0.55, 0.42, -0.72));
             vec3 moon2Dir = normalize(vec3(-0.44, 0.28, -0.85));

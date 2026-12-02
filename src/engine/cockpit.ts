@@ -67,7 +67,7 @@ function createStrutBetween(
   return mesh;
 }
 
-function createWindshieldWeatherShader(): THREE.ShaderMaterial {
+function createWindshieldWeatherShader(hasWipers = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -81,6 +81,9 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
       uSpeed: { value: 0 },
       uDetail: { value: 1.0 },
       uTint: { value: new THREE.Color('#dbeafe') },
+      uHasWipers: { value: hasWipers ? 1.0 : 0.0 },
+      uWiperPhase: { value: 0.0 },
+      uWiperFade: { value: 0.0 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -97,7 +100,40 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
       uniform float uSpeed;
       uniform float uDetail;
       uniform vec3 uTint;
+      uniform float uHasWipers;
+      uniform float uWiperPhase;
+      uniform float uWiperFade;
       varying vec2 vUv;
+
+      float evalSingleWiperArc(vec2 posM, vec2 pivotM, float minRad, float maxRad, float angMin, float angMax, float phase) {
+        vec2 d = posM - pivotM;
+        float r = length(d);
+        if (r < minRad || r > maxRad) return 1.0;
+
+        float ang = atan(d.y, d.x);
+        // Wrap negative angles right at cowl (+2pi) cleanly
+        if (ang < -0.5) ang += 6.2831853;
+        float angSpan = angMax - angMin;
+        float aNorm = (ang - angMin) / angSpan;
+        if (aNorm < -0.02 || aNorm > 1.02) return 1.0;
+        aNorm = clamp(aNorm, 0.0, 1.0);
+
+        float edgeRadial = smoothstep(minRad, minRad + 0.04, r) * smoothstep(maxRad, maxRad - 0.035, r);
+        float edgeAng = smoothstep(0.0, 0.03, aNorm) * smoothstep(1.0, 0.97, aNorm);
+        float inZone = edgeRadial * edgeAng;
+
+        // Exact inverse of blade motion: b(p) = 0.5 - 0.5 * cos(2*pi*p)
+        float pUp = acos(clamp(1.0 - 2.0 * aNorm, -1.0, 1.0)) / 6.2831853;
+        float pDown = 1.0 - pUp;
+        float ageUp = fract(phase - pUp);
+        float ageDown = fract(phase - pDown);
+        float age = min(ageUp, ageDown);
+
+        // Immediately behind blade (age ~ 0) glass is completely dry (0.0);
+        // rain gradually beads back only near end of cycle or when wipers turned off
+        float wetRegrow = smoothstep(0.32, 0.96, age);
+        return mix(1.0, wetRegrow, inZone);
+      }
 
       vec2 hash22(vec2 p) {
         vec3 a = fract(vec3(p.xyx) * vec3(123.34, 234.34, 345.65));
@@ -221,9 +257,22 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
           }
 
           vec3 combined = max(max(r1, r2 * 0.92), max(s1 * 0.88, s2 * 0.78));
-          rainAlpha = clamp(combined.x * uRain, 0.0, 0.72);
-          rimLight = clamp(combined.y * uRain, 0.0, 1.0);
-          specGlint = clamp(combined.z * uRain, 0.0, 1.0);
+          float wiperMask = 1.0;
+          if (uHasWipers > 0.5 && uWiperFade > 0.005) {
+            float spanX = mix(1.69, 1.45, vUv.y);
+            vec2 posM = vec2((vUv.x - 0.5) * spanX, vUv.y * 0.9864);
+            // Matches 3D wiper pivots (-0.56, 0.012) & (0.04, 0.012) with rotZ in [-1.44 .. +0.22]
+            float angMin = 1.5707963 - 1.44;
+            float angMax = 1.5707963 + 0.22;
+            float w1 = evalSingleWiperArc(posM, vec2(-0.56, 0.012), 0.14, 0.75, angMin, angMax, uWiperPhase);
+            float w2 = evalSingleWiperArc(posM, vec2(0.04, 0.012), 0.14, 0.75, angMin, angMax, uWiperPhase);
+            float combinedArc = min(w1, w2);
+            wiperMask = mix(1.0, combinedArc, uWiperFade);
+          }
+
+          rainAlpha = clamp(combined.x * uRain * wiperMask, 0.0, 0.72);
+          rimLight = clamp(combined.y * uRain * wiperMask, 0.0, 1.0);
+          specGlint = clamp(combined.z * uRain * wiperMask, 0.0, 1.0);
         }
 
         float snowMask = 0.0;
@@ -231,7 +280,17 @@ function createWindshieldWeatherShader(): THREE.ShaderMaterial {
           float sn1 = snowLayer(vUv, 14.0, uTime * (0.5 + clamp(uSpeed / 220.0, 0.0, 0.6)));
           float sn2 = snowLayer(vUv + vec2(0.41, 0.23), 24.0, uTime * 0.65);
           float edgeFrost = smoothstep(0.35, 0.0, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y))) * 0.25;
-          snowMask = clamp((sn1 * 0.8 + sn2 * 0.6 + edgeFrost) * uSnow, 0.0, 0.82);
+          float snowWiper = 1.0;
+          if (uHasWipers > 0.5 && uWiperFade > 0.005) {
+            float spanX = mix(1.69, 1.45, vUv.y);
+            vec2 posM = vec2((vUv.x - 0.5) * spanX, vUv.y * 0.9864);
+            float angMin = 1.5707963 - 1.44;
+            float angMax = 1.5707963 + 0.22;
+            float w1 = evalSingleWiperArc(posM, vec2(-0.56, 0.012), 0.14, 0.75, angMin, angMax, uWiperPhase);
+            float w2 = evalSingleWiperArc(posM, vec2(0.04, 0.012), 0.14, 0.75, angMin, angMax, uWiperPhase);
+            snowWiper = mix(1.0, min(w1, w2), uWiperFade * 0.85);
+          }
+          snowMask = clamp((sn1 * 0.8 + sn2 * 0.6 + edgeFrost) * uSnow * snowWiper, 0.0, 0.82);
         }
 
         float totalAlpha = clamp(rainAlpha + snowMask, 0.0, 0.85);
@@ -256,6 +315,7 @@ export interface CockpitCabinOptions {
   turnSignalRightLit?: boolean;
   cabinSeatsReclined?: boolean;
   cabinMonitorOpen?: boolean;
+  cabinWipersOn?: boolean;
   leftWindowOpen?: boolean;
   rightWindowOpen?: boolean;
   rvLightsOn?: boolean;
@@ -352,6 +412,11 @@ export class CockpitRig {
   private roofRackGroup = new THREE.Group();
   private stripeGroup = new THREE.Group();
   private windshieldRainMat: THREE.ShaderMaterial;
+  private frontWindshieldRainMat: THREE.ShaderMaterial;
+  private wiperLeftPivot!: THREE.Group;
+  private wiperRightPivot!: THREE.Group;
+  private wiperCycle = 0;
+  private wiperFade = 0;
   private rainGlass: THREE.Mesh;
   private leftDoorRainGlass!: THREE.Mesh;
   private rightDoorRainGlass!: THREE.Mesh;
@@ -1477,12 +1542,53 @@ export class CockpitRig {
     windshield.renderOrder = 4;
     this.group.add(windshield);
 
-    this.windshieldRainMat = createWindshieldWeatherShader();
-    this.rainGlass = new THREE.Mesh(windshieldGeo, this.windshieldRainMat);
+    this.windshieldRainMat = createWindshieldWeatherShader(false);
+    this.frontWindshieldRainMat = createWindshieldWeatherShader(true);
+    this.rainGlass = new THREE.Mesh(windshieldGeo, this.frontWindshieldRainMat);
     this.rainGlass.position.set(0, 0.002, -0.003);
     this.rainGlass.renderOrder = 5;
     this.rainGlass.visible = false;
     this.group.add(this.rainGlass);
+
+    // 8b. Exterior 3D Windshield Wipers mounted along bottom windshield cowl
+    const wiperPlane = new THREE.Group();
+    wiperPlane.position.set(0, 0.818, -0.832);
+    wiperPlane.rotation.x = Math.atan2(0.695, 0.7);
+    this.group.add(wiperPlane);
+
+    const wiperMat = new THREE.MeshStandardMaterial({
+      color: 0x0b0f17,
+      roughness: 0.42,
+      metalness: 0.55,
+    });
+    const wiperRubberMat = new THREE.MeshStandardMaterial({
+      color: 0x18181b,
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    const wiperCapGeo = new THREE.CylinderGeometry(0.018, 0.022, 0.022, 10);
+    wiperCapGeo.rotateX(Math.PI / 2);
+    const wiperArmGeo = new THREE.BoxGeometry(0.016, 0.34, 0.012);
+    const wiperBladeGeo = new THREE.BoxGeometry(0.018, 0.48, 0.016);
+    const wiperRubberGeo = new THREE.BoxGeometry(0.008, 0.49, 0.012);
+
+    const buildWiperPivot = (pivotX: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(pivotX, 0.012, -0.015);
+      pivot.rotation.z = -1.44;
+      const cap = new THREE.Mesh(wiperCapGeo, wiperMat);
+      const arm = new THREE.Mesh(wiperArmGeo, wiperMat);
+      arm.position.set(0, 0.17, 0);
+      const blade = new THREE.Mesh(wiperBladeGeo, wiperMat);
+      blade.position.set(0, 0.48, 0.002);
+      const rubber = new THREE.Mesh(wiperRubberGeo, wiperRubberMat);
+      rubber.position.set(0, 0.48, 0.009);
+      pivot.add(cap, arm, blade, rubber);
+      wiperPlane.add(pivot);
+      return pivot;
+    };
+    this.wiperLeftPivot = buildWiperPivot(-0.56);
+    this.wiperRightPivot = buildWiperPivot(0.04);
 
     // Door windows rain/snow overlays (attached to sliding glass so droplets move with window)
     this.leftDoorRainGlass = new THREE.Mesh(leftDoorGlassGeo, this.windshieldRainMat);
@@ -1524,7 +1630,17 @@ export class CockpitRig {
 
     this.rvWeatherGlassGroup.visible = false;
     this.group.add(this.rvWeatherGlassGroup);
-    this.disposables.push(windshieldGeo, this.windshieldRainMat);
+    this.disposables.push(
+      windshieldGeo,
+      this.windshieldRainMat,
+      this.frontWindshieldRainMat,
+      wiperMat,
+      wiperRubberMat,
+      wiperCapGeo,
+      wiperArmGeo,
+      wiperBladeGeo,
+      wiperRubberGeo,
+    );
 
     // 9. Blonde Companion (Seated in Front Seat OR Walking/Living Inside RV Mini-Home)
     this.companion.group.position.set(PASSENGER_X, 0, 0);
@@ -2371,6 +2487,27 @@ export class CockpitRig {
     const weatherRain = weather === 'rain' ? 0.72 : weather === 'storm' ? 1.0 : 0.0;
     const weatherSnow = weather === 'snow' ? 0.85 : 0.0;
 
+    const wipersOn = Boolean(cabinOpts?.cabinWipersOn);
+    if (wipersOn) {
+      const wiperSpeed = weather === 'storm' ? 0.96 : 0.72;
+      this.wiperCycle += delta * wiperSpeed;
+      this.wiperFade = Math.min(1, this.wiperFade + delta * 3.5);
+    } else {
+      const rem = this.wiperCycle - Math.floor(this.wiperCycle);
+      if (rem > 0.005) {
+        const nextInt = Math.ceil(this.wiperCycle);
+        this.wiperCycle = Math.min(nextInt, this.wiperCycle + delta * 0.92);
+      } else {
+        this.wiperCycle = Math.round(this.wiperCycle);
+      }
+      this.wiperFade = Math.max(0, this.wiperFade - delta * 0.34);
+    }
+    const wiperFrac = this.wiperCycle - Math.floor(this.wiperCycle);
+    const wiperNorm = 0.5 - 0.5 * Math.cos(wiperFrac * Math.PI * 2);
+    const wiperRotZ = THREE.MathUtils.lerp(-1.44, 0.22, wiperNorm);
+    this.wiperLeftPivot.rotation.z = wiperRotZ;
+    this.wiperRightPivot.rotation.z = wiperRotZ;
+
     this.rainLevel = THREE.MathUtils.damp(this.rainLevel, weatherRain * atmoMul, 2.5, delta);
     this.snowLevel = THREE.MathUtils.damp(this.snowLevel, weatherSnow * atmoMul, 2.5, delta);
 
@@ -2379,6 +2516,7 @@ export class CockpitRig {
       this.leftDoorRainGlass.visible = true;
       this.rightDoorRainGlass.visible = true;
       this.rvWeatherGlassGroup.visible = true;
+
       this.windshieldRainMat.uniforms.uTime.value = elapsed;
       this.windshieldRainMat.uniforms.uRain.value = this.rainLevel;
       this.windshieldRainMat.uniforms.uSnow.value = this.snowLevel;
@@ -2387,6 +2525,15 @@ export class CockpitRig {
       this.windshieldRainMat.uniforms.uTint.value
         .copy(horizonColor)
         .lerp(this.rainBaseTint, 0.65);
+
+      this.frontWindshieldRainMat.uniforms.uTime.value = elapsed;
+      this.frontWindshieldRainMat.uniforms.uRain.value = this.rainLevel;
+      this.frontWindshieldRainMat.uniforms.uSnow.value = this.snowLevel;
+      this.frontWindshieldRainMat.uniforms.uSteer.value = steerInput;
+      this.frontWindshieldRainMat.uniforms.uSpeed.value = speedKmh;
+      this.frontWindshieldRainMat.uniforms.uTint.value.copy(this.windshieldRainMat.uniforms.uTint.value);
+      this.frontWindshieldRainMat.uniforms.uWiperPhase.value = wiperFrac;
+      this.frontWindshieldRainMat.uniforms.uWiperFade.value = this.wiperFade;
     } else {
       this.rainGlass.visible = false;
       this.leftDoorRainGlass.visible = false;

@@ -8,7 +8,7 @@ const isStandaloneRuntime =
   window.location.protocol === 'file:' ||
   window.location.hostname === 'appassets.androidplatform.net';
 
-if (!isStandaloneRuntime) {
+if (import.meta.env.PROD && !isStandaloneRuntime) {
   try {
     registerSW({immediate: true});
   } catch {

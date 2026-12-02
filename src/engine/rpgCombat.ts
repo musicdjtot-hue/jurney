@@ -82,6 +82,10 @@ const RALLY_SHOUTS = [
 const _boltForward = new THREE.Vector3(0, 0, 1);
 const _boltTargetDir = new THREE.Vector3();
 
+function isInsideBeachSafeZone(x: number, z: number): boolean {
+  return x >= 440 && x <= 900 && Math.abs(z) <= 530;
+}
+
 export class RpgCombatSystem {
   public readonly worldGroup = new THREE.Group();
   public readonly heldWeaponGroup = new THREE.Group();
@@ -876,7 +880,15 @@ export class RpgCombatSystem {
   }
 
   public spawnGopnikTrio(playerX: number, playerZ: number, heading: number, floorY = 0): void {
+    if (isInsideBeachSafeZone(playerX, playerZ)) return;
     const baseAngle = heading;
+    for (let i = 0; i < this.gopniks.length; i++) {
+      const angle = baseAngle + (i - 1) * 0.58;
+      const dist = 16 + i * 2.5;
+      const gx = playerX - Math.sin(angle) * dist;
+      const gz = playerZ - Math.cos(angle) * dist;
+      if (isInsideBeachSafeZone(gx, gz)) return;
+    }
     for (let i = 0; i < this.gopniks.length; i++) {
       const g = this.gopniks[i];
       const angle = baseAngle + (i - 1) * 0.58;
@@ -939,6 +951,7 @@ export class RpgCombatSystem {
     if (this.bossDefeated && this.bossSpawnedKey === questKey) return;
     if (this.bossSpawnedKey === questKey && this.bountyBoss.active) return;
 
+    const safeX = isInsideBeachSafeZone(x, z) ? 345 : x;
     this.bossSpawnedKey = questKey;
     this.bossDefeated = false;
     const b = this.bountyBoss;
@@ -947,13 +960,13 @@ export class RpgCombatSystem {
     b.knockTimer = 0;
     b.hp = 5200;
     b.maxHp = 5200;
-    b.x = x;
+    b.x = safeX;
     b.floorY = 0;
     b.y = 0;
     b.z = z;
     b.attackCooldown = 1.3;
     b.group.visible = true;
-    b.group.position.set(x, 0, z);
+    b.group.position.set(safeX, 0, z);
     b.group.rotation.set(0, 0, 0);
   }
 
@@ -978,6 +991,7 @@ export class RpgCombatSystem {
   public ensurePlanetMonsterAt(key: string, x: number, z: number): void {
     if (this.planetMonster.defeated && this.planetMonster.key === key) return;
     if (this.planetMonster.key === key && this.planetMonster.active) return;
+    const safeX = isInsideBeachSafeZone(x, z) ? 345 : x;
     const m = this.planetMonster;
     m.key = key;
     m.defeated = false;
@@ -986,13 +1000,13 @@ export class RpgCombatSystem {
     m.knockTimer = 0;
     m.maxHp = 8400;
     m.hp = 8400;
-    m.x = x;
+    m.x = safeX;
     m.floorY = 0;
     m.y = 0;
     m.z = z;
     m.attackCooldown = 1.5;
     m.group.visible = true;
-    m.group.position.set(x, 0, z);
+    m.group.position.set(safeX, 0, z);
     m.group.rotation.set(0, 0, 0);
   }
 
@@ -1095,13 +1109,16 @@ export class RpgCombatSystem {
   }
 
   public triggerPoliceAlert(incidentX: number, incidentZ: number): void {
-    if (this.policeWanted) return;
+    if (this.policeWanted || isInsideBeachSafeZone(incidentX, incidentZ)) return;
     this.policeWanted = true;
     this.policeHideTimer = 0;
 
     const spawnAngle = Math.random() * Math.PI * 2;
     this.policeCarX = incidentX + Math.sin(spawnAngle) * 34;
     this.policeCarZ = incidentZ + Math.cos(spawnAngle) * 34;
+    if (isInsideBeachSafeZone(this.policeCarX, this.policeCarZ)) {
+      this.policeCarX = Math.min(430, incidentX - 34);
+    }
     this.policeCarYaw = Math.atan2(this.policeCarX - incidentX, this.policeCarZ - incidentZ);
     this.policeCarActive = true;
     this.policeCarGroup.visible = true;
@@ -1437,6 +1454,8 @@ export class RpgCombatSystem {
     walkObstacles: BuildingFootprint[],
     callbacks: CombatCallbacks,
     lootAutoCollect?: LootAutoCollectSettings,
+    beachSafe = false,
+    playerInWater = false,
   ): void {
     const onSurface = !insideInterior && !inSpaceView;
     this.worldGroup.visible = onSurface;
@@ -1551,10 +1570,21 @@ export class RpgCombatSystem {
       return true;
     };
 
+    if (beachSafe) {
+      if (this.policeWanted || this.getGopniksActiveCount() > 0) {
+        this.clearAllEncounters(true);
+      }
+    }
+
     // 1. Gopniks AI
     for (let i = 0; i < this.gopniks.length; i++) {
       const g = this.gopniks[i];
       if (!g.active) continue;
+      if (beachSafe || playerInWater || isInsideBeachSafeZone(g.x, g.z)) {
+        g.active = false;
+        g.group.visible = false;
+        continue;
+      }
       if (updateKnocked(g)) continue;
 
       if (!isWalking) {
@@ -1614,7 +1644,7 @@ export class RpgCombatSystem {
       r.leftArm.rotation.x = 0.65 + wave * 0.22;
       r.group.position.set(r.x, Math.abs(wave) * 0.08, r.z);
     }
-    if (activeRallyNear > 0 && this.rallySpawnedCenter) {
+    if (!beachSafe && activeRallyNear > 0 && this.rallySpawnedCenter) {
       const distRally = Math.hypot(playerX - this.rallySpawnedCenter.x, playerZ - this.rallySpawnedCenter.z);
       if (distRally < 44) {
         this.rallyShoutTimer -= delta;
@@ -1630,16 +1660,23 @@ export class RpgCombatSystem {
     if (this.bountyBoss.active) {
       const b = this.bountyBoss;
       if (!updateKnocked(b)) {
+        if (isInsideBeachSafeZone(b.x, b.z)) {
+          b.x = 420;
+        }
         const dx = playerX - b.x;
         const dz = playerZ - b.z;
         const dist = Math.hypot(dx, dz);
         b.group.rotation.y = Math.atan2(-dx, -dz);
 
-        if (isWalking && dist < 38) {
+        if (!beachSafe && isWalking && dist < 38) {
           if (dist > 6.5) {
             const spd = 2.8;
-            b.x += (dx / dist) * spd * delta;
-            b.z += (dz / dist) * spd * delta;
+            const nextX = b.x + (dx / dist) * spd * delta;
+            const nextZ = b.z + (dz / dist) * spd * delta;
+            if (!isInsideBeachSafeZone(nextX, nextZ)) {
+              b.x = nextX;
+              b.z = nextZ;
+            }
             const swing = Math.sin(elapsed * 6.5) * 0.42;
             b.leftLeg.rotation.x = swing;
             b.rightLeg.rotation.x = -swing;
@@ -1686,6 +1723,9 @@ export class RpgCombatSystem {
           m.group.visible = false;
         }
       } else {
+        if (isInsideBeachSafeZone(m.x, m.z)) {
+          m.x = 415;
+        }
         const dx = playerX - m.x;
         const dz = playerZ - m.z;
         const dist = Math.hypot(dx, dz);
@@ -1694,11 +1734,15 @@ export class RpgCombatSystem {
         m.auraRing.rotation.z = -elapsed * 1.9;
         m.head.rotation.y = Math.sin(elapsed * 1.7) * 0.18;
 
-        if (isWalking && dist < 56) {
+        if (!beachSafe && isWalking && dist < 56) {
           if (dist > 3.6) {
             const spd = 2.65;
-            m.x += (dx / dist) * spd * delta;
-            m.z += (dz / dist) * spd * delta;
+            const nextX = m.x + (dx / dist) * spd * delta;
+            const nextZ = m.z + (dz / dist) * spd * delta;
+            if (!isInsideBeachSafeZone(nextX, nextZ)) {
+              m.x = nextX;
+              m.z = nextZ;
+            }
             const swing = Math.sin(elapsed * 4.6) * 0.48;
             m.leftArm.rotation.x = swing;
             m.rightArm.rotation.x = -swing;

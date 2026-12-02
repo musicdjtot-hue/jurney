@@ -19,6 +19,13 @@ import type {
 } from '../types/simulation';
 import type { QuestSaveItem } from './saveSystem';
 
+function keepOutOfBeachZone(x: number, z: number): { x: number; z: number } {
+  if (x >= 440 && x <= 900 && Math.abs(z) <= 530) {
+    return { x: 345, z };
+  }
+  return { x, z };
+}
+
 export interface WorldLandmark {
   id: string;
   type: 'cafe' | 'hotel' | 'observatory' | 'overlook';
@@ -1007,10 +1014,11 @@ export class QuestManager {
   }
 
   public activateMonsterHuntQuest(planetId: PlanetId, mx: number, mz: number): void {
+    const safeM = keepOutOfBeachZone(mx, mz);
     if (this.activeQuest?.kind === 'monster_hunt') {
       this.activeQuest.targetPlanet = planetId;
-      this.activeQuest.targetX = mx;
-      this.activeQuest.targetZ = mz;
+      this.activeQuest.targetX = safeM.x;
+      this.activeQuest.targetZ = safeM.z;
       return;
     }
     const existingIdx = this.questPool.findIndex((q) => q.kind === 'monster_hunt');
@@ -1029,8 +1037,8 @@ export class QuestManager {
       };
     }
     mQuest.targetPlanet = planetId;
-    mQuest.targetX = mx;
-    mQuest.targetZ = mz;
+    mQuest.targetX = safeM.x;
+    mQuest.targetZ = safeM.z;
     mQuest.targetName = 'Гигантский монстр планеты';
     if (this.activeQuest) {
       this.questPool.unshift(this.activeQuest);
@@ -1038,10 +1046,57 @@ export class QuestManager {
     this.activeQuest = mQuest;
   }
 
+  public ensureMonsterHuntInPool(
+    planetId: PlanetId,
+    mx: number,
+    mz: number,
+    hp: number,
+    maxHp: number,
+  ): void {
+    const safeM = keepOutOfBeachZone(mx, mz);
+    const progress = Math.max(0, maxHp - hp);
+    if (this.activeQuest?.kind === 'monster_hunt') {
+      this.activeQuest.targetPlanet = planetId;
+      this.activeQuest.targetX = safeM.x;
+      this.activeQuest.targetZ = safeM.z;
+      this.activeQuest.goalValue = maxHp;
+      this.activeQuest.progressValue = progress;
+      return;
+    }
+    const existingIdx = this.questPool.findIndex((q) => q.kind === 'monster_hunt');
+    let mQuest: InternalQuest;
+    if (existingIdx >= 0) {
+      mQuest = this.questPool.splice(existingIdx, 1)[0];
+    } else {
+      mQuest = {
+        id: `q_${this.questSeq++}`,
+        kind: 'monster_hunt',
+        title: 'Охота на монстра планеты',
+        subtitle: 'Победите гигантского монстра планеты ради редкой оранжевой вещи с эффектами!',
+        reward: 550,
+        goalValue: maxHp,
+        progressValue: progress,
+      };
+    }
+    mQuest.targetPlanet = planetId;
+    mQuest.targetX = safeM.x;
+    mQuest.targetZ = safeM.z;
+    mQuest.targetName = 'Гигантский монстр планеты';
+    mQuest.goalValue = maxHp;
+    mQuest.progressValue = progress;
+    this.questPool.unshift(mQuest);
+  }
+
   public updateMonsterProgress(hp: number, maxHp: number): void {
     if (this.activeQuest?.kind === 'monster_hunt') {
       this.activeQuest.goalValue = maxHp;
       this.activeQuest.progressValue = Math.max(0, maxHp - hp);
+    } else {
+      const pooled = this.questPool.find((q) => q.kind === 'monster_hunt');
+      if (pooled) {
+        pooled.goalValue = maxHp;
+        pooled.progressValue = Math.max(0, maxHp - hp);
+      }
     }
   }
 
@@ -1656,8 +1711,9 @@ export class QuestManager {
 
     ensureKind('bounty_hunt', () => {
       const angle = ((this.questSeq * 1.37) % (Math.PI * 2));
-      const bx = Math.round(pos.x + Math.cos(angle) * 210);
-      const bz = Math.round(pos.z + Math.sin(angle) * 210);
+      const rawBx = Math.round(pos.x + Math.cos(angle) * 210);
+      const rawBz = Math.round(pos.z + Math.sin(angle) * 210);
+      const safeB = keepOutOfBeachZone(rawBx, rawBz);
       const bossNames = ['Барон Вольт', 'Капитан Карн', 'Ксено-Главарь', 'Дон Грант'];
       const bName = bossNames[this.questSeq % bossNames.length] ?? 'Главарь синдиката';
       return {
@@ -1667,8 +1723,8 @@ export class QuestManager {
         subtitle: 'Победите сильного босса с охраной и заберите уникальную вещь из лута',
         reward: 340,
         targetPlanet: planetId,
-        targetX: bx,
-        targetZ: bz,
+        targetX: safeB.x,
+        targetZ: safeB.z,
         targetName: bName,
         goalValue: 1,
         progressValue: 0,
@@ -1676,8 +1732,9 @@ export class QuestManager {
     });
 
     ensureKind('monster_hunt', () => {
-      const mx = Math.round(pos.x / 320) * 320 + 225;
-      const mz = Math.round(pos.z / 320) * 320 - 215;
+      const rawMx = Math.round(pos.x / 320) * 320 + 225;
+      const rawMz = Math.round(pos.z / 320) * 320 - 215;
+      const safeM = keepOutOfBeachZone(rawMx, rawMz);
       return {
         id: `q_${this.questSeq++}`,
         kind: 'monster_hunt',
@@ -1685,8 +1742,8 @@ export class QuestManager {
         subtitle: 'Сразитесь с гигантским титаном (~1 мин бой) ради редкой оранжевой вещи с эффектами',
         reward: 550,
         targetPlanet: planetId,
-        targetX: mx,
-        targetZ: mz,
+        targetX: safeM.x,
+        targetZ: safeM.z,
         targetName: 'Гигантский монстр планеты',
         goalValue: 8400,
         progressValue: 0,
@@ -1863,9 +1920,17 @@ export class QuestManager {
       };
     };
 
+    const availablePool = this.questPool.slice(0, 8);
+    if (!availablePool.some((q) => q.kind === 'monster_hunt')) {
+      const mIdx = this.questPool.findIndex((q) => q.kind === 'monster_hunt');
+      if (mIdx >= 0) {
+        availablePool[Math.min(7, availablePool.length - 1)] = this.questPool[mIdx];
+      }
+    }
+
     return {
       active: this.activeQuest ? toSnap(this.activeQuest, true) : null,
-      available: this.questPool.slice(0, 8).map((q) => toSnap(q, false)),
+      available: availablePool.map((q) => toSnap(q, false)),
     };
   }
 }

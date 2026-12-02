@@ -433,38 +433,183 @@ export function createRoadTextures(maxAnisotropy: number): {
 }
 
 export function createCloudTexture(): THREE.CanvasTexture {
-  const size = 256;
+  const size = 1024;
+  const half = size / 2;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(417);
 
   ctx.clearRect(0, 0, size, size);
 
-  const lobes = [
-    { x: 0.5, y: 0.52, r: 0.42, a: 0.42 },
-    { x: 0.36, y: 0.54, r: 0.3, a: 0.36 },
-    { x: 0.64, y: 0.55, r: 0.31, a: 0.36 },
-    { x: 0.48, y: 0.4, r: 0.28, a: 0.34 },
-    { x: 0.56, y: 0.45, r: 0.24, a: 0.28 },
-  ];
-
-  for (const lobe of lobes) {
-    const cx = lobe.x * size;
-    const cy = lobe.y * size;
-    const rad = lobe.r * size;
-    const g = ctx.createRadialGradient(cx, cy, rad * 0.08, cx, cy, rad);
-    g.addColorStop(0, `rgba(255,255,255,${lobe.a})`);
-    g.addColorStop(0.45, `rgba(248,250,252,${lobe.a * 0.65})`);
-    g.addColorStop(1, 'rgba(255,255,255,0)');
+  const paintPuff = (
+    qx: number,
+    qy: number,
+    lx: number,
+    ly: number,
+    rx: number,
+    ry: number,
+    alpha: number,
+    shade = 255,
+  ) => {
+    const cx = qx + lx * half;
+    const cy = qy + ly * half;
+    const r = Math.max(rx, ry) * half;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale((rx * half) / r, (ry * half) / r);
+    const g = ctx.createRadialGradient(0, -r * 0.1, r * 0.06, 0, 0, r);
+    g.addColorStop(0, `rgba(${shade},${Math.min(255, shade + 2)},255,${alpha})`);
+    g.addColorStop(0.45, `rgba(${Math.max(210, shade - 6)},${Math.max(215, shade - 3)},252,${alpha * 0.62})`);
+    g.addColorStop(0.78, `rgba(${Math.max(198, shade - 14)},${Math.max(206, shade - 9)},244,${alpha * 0.22})`);
+    g.addColorStop(1, 'rgba(240,246,255,0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  };
+
+  // Quadrant (0, 0) -> shader UV row 1 (top-left): Classic flat-base towering Cumulus
+  {
+    const qx = 0;
+    const qy = 0;
+    // Soft flat base shelf
+    for (let i = 0; i < 7; i++) {
+      const u = 0.24 + (i / 6) * 0.52;
+      paintPuff(qx, qy, u, 0.68 + (rand() - 0.5) * 0.03, 0.14 + rand() * 0.04, 0.08 + rand() * 0.02, 0.36, 224);
+    }
+    // Mid convective body
+    const midPuffs = [
+      [0.31, 0.58, 0.15, 0.14, 0.42, 240],
+      [0.44, 0.55, 0.18, 0.17, 0.48, 246],
+      [0.57, 0.57, 0.17, 0.15, 0.44, 242],
+      [0.69, 0.61, 0.13, 0.12, 0.36, 236],
+      [0.24, 0.63, 0.11, 0.10, 0.32, 235],
+    ];
+    for (const [lx, ly, rx, ry, a, s] of midPuffs) {
+      paintPuff(qx, qy, lx, ly, rx, ry, a, s);
+    }
+    // Cauliflower upper domes & sunlit rim wisps
+    const topPuffs = [
+      [0.48, 0.37, 0.15, 0.16, 0.46, 255],
+      [0.37, 0.44, 0.13, 0.14, 0.40, 254],
+      [0.59, 0.43, 0.13, 0.14, 0.38, 252],
+      [0.45, 0.28, 0.10, 0.11, 0.34, 255],
+      [0.54, 0.33, 0.09, 0.10, 0.30, 255],
+    ];
+    for (const [lx, ly, rx, ry, a, s] of topPuffs) {
+      paintPuff(qx, qy, lx, ly, rx, ry, a, s);
+    }
+    for (let i = 0; i < 10; i++) {
+      paintPuff(
+        qx,
+        qy,
+        0.25 + rand() * 0.5,
+        0.3 + rand() * 0.36,
+        0.05 + rand() * 0.06,
+        0.04 + rand() * 0.05,
+        0.18 + rand() * 0.12,
+        255,
+      );
+    }
+  }
+
+  // Quadrant (1, 0) -> shader UV (0.5..1.0, 0.5..1.0): Broad Stratocumulus layer bank
+  {
+    const qx = half;
+    const qy = 0;
+    for (let i = 0; i < 12; i++) {
+      const u = 0.16 + (i / 11) * 0.68;
+      const arch = Math.sin((i / 11) * Math.PI);
+      paintPuff(
+        qx,
+        qy,
+        u,
+        0.60 - arch * 0.08 + (rand() - 0.5) * 0.04,
+        0.11 + rand() * 0.05,
+        0.065 + arch * 0.035,
+        0.28 + arch * 0.14,
+        228 + Math.round(arch * 20),
+      );
+    }
+    for (let i = 0; i < 9; i++) {
+      const u = 0.22 + (i / 8) * 0.56;
+      const arch = Math.sin((i / 8) * Math.PI);
+      paintPuff(
+        qx,
+        qy,
+        u,
+        0.47 - arch * 0.06 + (rand() - 0.5) * 0.03,
+        0.09 + rand() * 0.04,
+        0.06 + arch * 0.03,
+        0.24 + arch * 0.12,
+        252,
+      );
+    }
+  }
+
+  // Quadrant (0, 1) -> shader UV (0.0..0.5, 0.0..0.5): Asymmetric broken Cumulus Humilis
+  {
+    const qx = 0;
+    const qy = half;
+    const puffs = [
+      [0.34, 0.58, 0.15, 0.11, 0.40, 236],
+      [0.46, 0.54, 0.17, 0.13, 0.44, 245],
+      [0.62, 0.59, 0.14, 0.10, 0.36, 240],
+      [0.72, 0.62, 0.10, 0.08, 0.28, 235],
+      [0.42, 0.43, 0.12, 0.11, 0.38, 255],
+      [0.54, 0.45, 0.11, 0.10, 0.34, 254],
+      [0.24, 0.62, 0.09, 0.07, 0.24, 242],
+    ];
+    for (const [lx, ly, rx, ry, a, s] of puffs) {
+      paintPuff(qx, qy, lx, ly, rx, ry, a, s);
+    }
+    for (let i = 0; i < 8; i++) {
+      paintPuff(
+        qx,
+        qy,
+        0.24 + rand() * 0.52,
+        0.40 + rand() * 0.24,
+        0.05 + rand() * 0.05,
+        0.04 + rand() * 0.04,
+        0.18,
+        254,
+      );
+    }
+  }
+
+  // Quadrant (1, 1) -> shader UV (0.5..1.0, 0.0..0.5): Feathery high-altitude Cirrus streaks
+  {
+    const qx = half;
+    const qy = half;
+    for (let s = 0; s < 5; s++) {
+      const baseY = 0.36 + s * 0.07 + (rand() - 0.5) * 0.03;
+      const startU = 0.16 + s * 0.04;
+      const lenU = 0.48 + rand() * 0.18;
+      for (let k = 0; k < 14; k++) {
+        const t = k / 13;
+        const u = startU + t * lenU;
+        const v = baseY - t * 0.1 + Math.sin(t * Math.PI * 1.4 + s) * 0.025;
+        paintPuff(
+          qx,
+          qy,
+          u,
+          v,
+          0.08 + (1 - t) * 0.045,
+          0.024 + (1 - t) * 0.014,
+          0.16 + Math.sin(t * Math.PI) * 0.14,
+          252,
+        );
+      }
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -766,36 +911,68 @@ export class DashboardDisplay {
 export function createNeonSignTextures(maxAnisotropy: number): THREE.CanvasTexture[] {
   const configs = [
     {
+      bg: '#16080d',
+      border: '#ef4444',
+      accent: '#fde047',
+      title: 'ЗЕМЛЯ ПЛОСКАЯ',
+      sub: 'ЛЕДЯНОЙ КУПОЛ ЗА ГОРИЗОНТОМ · ФАКТ',
+      glyphs: '👁 △ 👁',
+    },
+    {
+      bg: '#09101c',
+      border: '#f59e0b',
+      accent: '#38bdf8',
+      title: 'НЕ ВЕРЬ ОФИЦИАЛАМ',
+      sub: 'ОНИ СКРЫВАЮТ КАРТУ МИРА · ПРОСНИСЬ',
+      glyphs: '⚠ ◈ ⚠',
+    },
+    {
+      bg: '#0c1614',
+      border: '#10b981',
+      accent: '#fde047',
+      title: 'ПТИЦЫ — ДРОНЫ',
+      sub: 'ПОДЗАРЯДКА НА ЛЭП 24/7 · ХРОНИКА',
+      glyphs: '✦ ⌖ ✦',
+    },
+    {
+      bg: '#140b1c',
+      border: '#c084fc',
+      accent: '#fb7185',
+      title: 'ОНИ СЛЕДЯТ ЗА НАМИ',
+      sub: 'ВЫШКИ 9G СИНХРОНИЗИРОВАНЫ',
+      glyphs: '◉ ▽ ◉',
+    },
+    {
+      bg: '#121008',
+      border: '#eab308',
+      accent: '#ef4444',
+      title: 'КУПОЛ НАД МИРОМ',
+      sub: 'РЕПТИЛОИДЫ ЗА ЛЕДЯНОЙ СТЕНОЙ',
+      glyphs: '◩ △ ◪',
+    },
+    {
+      bg: '#07111a',
+      border: '#22d3ee',
+      accent: '#f472b6',
+      title: 'ЛУНА — ГОЛОГРАММА',
+      sub: 'СПУТНИКИ НЕ СУЩЕСТВУЮТ · АРХИВ 404',
+      glyphs: '☾ ◎ ☽',
+    },
+    {
       bg: '#08101c',
       border: '#38bdf8',
       accent: '#f59e0b',
-      title: 'СЕКТОР 44',
-      sub: 'НЕБЕСНЫЙ ПОРТ · ТРАНЗИТ',
+      title: 'СЕКТОР 44 · ТРАНЗИТ',
+      sub: 'НЕБЕСНЫЙ ПОРТ · СЕРВИС 24/7',
       glyphs: '◇ ◈ ◇',
-    },
-    {
-      bg: '#140b18',
-      border: '#f472b6',
-      accent: '#38bdf8',
-      title: 'КОРУС · СИНТЕЗ',
-      sub: 'РЕПУЛЬСОР · СЕРВИС 24',
-      glyphs: '◩ ◪ ◩',
     },
     {
       bg: '#140f08',
       border: '#fb923c',
       accent: '#fde047',
-      title: 'АЭРО-КАФЕ',
-      sub: 'УРОВЕНЬ 1313 · ОТКРЫТО',
+      title: 'АЭРО-КАФЕ 1313',
+      sub: 'КОФЕ · БУРГЕРЫ · СВЕЖАЯ ПРЕССА',
       glyphs: '△ ▽ △',
-    },
-    {
-      bg: '#071618',
-      border: '#2dd4bf',
-      accent: '#e0f2fe',
-      title: 'ГАЛАКТИК-ТРЕЙД',
-      sub: 'ГИПЕР-ЛИНИЯ · ЦЕНТР',
-      glyphs: '◎ ◉ ◎',
     },
   ];
 
@@ -811,7 +988,7 @@ export function createNeonSignTextures(maxAnisotropy: number): THREE.CanvasTextu
     ctx.fillRect(0, 0, w, h);
 
     // Scanline texture
-    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
     for (let y = 0; y < h; y += 6) {
       ctx.fillRect(0, y, w, 2);
     }
@@ -832,18 +1009,18 @@ export function createNeonSignTextures(maxAnisotropy: number): THREE.CanvasTextu
     ctx.textAlign = 'center';
     ctx.fillText(cfg.glyphs, w * 0.5, 68);
 
-    // Main glowing title
+    // Main glowing title (auto-scale width cleanly so long phrases fit)
     ctx.shadowColor = cfg.border;
     ctx.shadowBlur = 14;
     ctx.fillStyle = '#ffffff';
-    ctx.font = '700 44px "Exo 2", sans-serif';
-    ctx.fillText(cfg.title, w * 0.5, 138);
+    ctx.font = '700 38px "Exo 2", sans-serif';
+    ctx.fillText(cfg.title, w * 0.5, 138, w - 92);
     ctx.shadowBlur = 0;
 
     // Subtitle
     ctx.fillStyle = cfg.border;
-    ctx.font = '600 20px "JetBrains Mono", monospace';
-    ctx.fillText(cfg.sub, w * 0.5, 198);
+    ctx.font = '600 18px "JetBrains Mono", monospace';
+    ctx.fillText(cfg.sub, w * 0.5, 198, w - 88);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;

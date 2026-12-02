@@ -13,6 +13,7 @@ import type { PlanetConfig } from './planets';
 import type { WorldLandmark } from './events';
 import type {
   BiomeId,
+  CitySpotInfo,
   PlanetId,
   SeasonId,
   SpecialSpotInfo,
@@ -53,7 +54,9 @@ const MAX_TOWER_INSTANCES = 480;
 const MAX_ACCENT_INSTANCES = 340;
 const MAX_DOME_INSTANCES = 80;
 const MAX_LAMP_INSTANCES = 260;
-const MAX_SIGN_PER_STYLE = 48;
+const MAX_SIGN_PER_STYLE = 36;
+const MAX_KIOSK_INSTANCES = 28;
+const MAX_BENCH_INSTANCES = 140;
 const MAX_ROAD_INSTANCES = 440;
 const MAX_BRIDGE_INSTANCES = 96;
 const MAX_BEACON_INSTANCES = 180;
@@ -83,6 +86,8 @@ const MAX_ROAD_GATE_INSTANCES = 18;
 const FLYING_CAR_COUNT = 220;
 const GROUND_CAR_COUNT = 90;
 const PEDESTRIAN_COUNT = 150;
+const CITY_DRONE_COUNT = 28;
+const MAX_BEACH_VISITORS = 48;
 const CLOUD_COUNT = 240;
 const RAIN_COUNT = 750;
 const BUBBLE_COUNT = 240;
@@ -505,6 +510,19 @@ interface FlyingCar {
   dirZ: number;
   speed: number;
   bobPhase: number;
+  laneMag?: number;
+  lastInterX?: number;
+  lastInterZ?: number;
+}
+
+interface CityDrone {
+  x: number;
+  y: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  speed: number;
+  phase: number;
 }
 
 interface Pedestrian {
@@ -525,6 +543,19 @@ interface Pedestrian {
   spinX: number;
   spinZ: number;
   knockedTimer: number;
+}
+
+interface BeachVisitor {
+  mode: 'lounger' | 'shore' | 'swim';
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  yaw: number;
+  speed: number;
+  phase: number;
+  loopRx: number;
+  loopRz: number;
+  scale: number;
 }
 
 interface CloudPuff {
@@ -824,6 +855,12 @@ export class CoruscantWorld {
   private skyGateMesh: THREE.InstancedMesh;
   private roadGateMesh: THREE.InstancedMesh;
   private signMeshes: THREE.InstancedMesh[] = [];
+  private kioskBodyMesh!: THREE.InstancedMesh;
+  private kioskAwningMesh!: THREE.InstancedMesh;
+  private kioskScreenMesh!: THREE.InstancedMesh;
+  private benchMesh!: THREE.InstancedMesh;
+  private cityDroneMesh!: THREE.InstancedMesh;
+  private cityDrones: CityDrone[] = [];
 
   private flyingCarMesh: THREE.InstancedMesh;
   private flyingCarGlowMesh: THREE.InstancedMesh;
@@ -841,6 +878,9 @@ export class CoruscantWorld {
 
   private pedestrianMesh: THREE.InstancedMesh;
   private pedestrians: Pedestrian[] = [];
+  private beachVisitorBodyMesh: THREE.InstancedMesh;
+  private beachVisitorHeadMesh: THREE.InstancedMesh;
+  private beachVisitors: BeachVisitor[] = [];
 
   private cloudMesh: THREE.InstancedMesh;
   private cloudMaterial: THREE.ShaderMaterial;
@@ -869,6 +909,7 @@ export class CoruscantWorld {
   private activeLakes: ActiveLakeBasin[] = [];
   private landmarks: WorldLandmark[] = [];
   private specialSpots: SpecialSpotInfo[] = [];
+  private citySpots: CitySpotInfo[] = [];
   private hangars: HangarZone[] = [];
   private skyGates: SkyGateAnchor[] = [];
   private roadGates: RoadGateAnchor[] = [];
@@ -1252,7 +1293,7 @@ export class CoruscantWorld {
     this.group.add(this.lampGlowMesh);
     this.disposables.push(poleGeo, lampGeo, this.lampGlowMaterial);
 
-    // 5. Holographic Neon Signs (4 styles, 1 draw call each)
+    // 5. Holographic Neon & Conspiracy Signs (8 styles, 1 draw call each)
     const signTextures = createNeonSignTextures(maxAnisotropy);
     const signGeo = new THREE.PlaneGeometry(16, 8);
     this.disposables.push(signGeo);
@@ -1270,6 +1311,86 @@ export class CoruscantWorld {
       this.signMeshes.push(imesh);
       this.disposables.push(signTextures[i], mat);
     }
+
+    // 5b. Street-Level City Life Props: Kiosks, Conspiracy Terminals, Sidewalk Benches & Drones
+    const kioskBodyGeo = new THREE.BoxGeometry(2.6, 2.55, 2.1);
+    const kioskBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.45,
+      metalness: 0.45,
+    });
+    this.kioskBodyMesh = new THREE.InstancedMesh(kioskBodyGeo, kioskBodyMat, MAX_KIOSK_INSTANCES);
+    this.kioskBodyMesh.frustumCulled = false;
+    this.group.add(this.kioskBodyMesh);
+
+    const kioskAwningGeo = new THREE.BoxGeometry(3.15, 0.24, 2.55);
+    const kioskAwningMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.35,
+      roughness: 0.35,
+    });
+    this.kioskAwningMesh = new THREE.InstancedMesh(kioskAwningGeo, kioskAwningMat, MAX_KIOSK_INSTANCES);
+    this.kioskAwningMesh.frustumCulled = false;
+    this.group.add(this.kioskAwningMesh);
+
+    const kioskScreenGeo = new THREE.BoxGeometry(0.14, 1.15, 1.55);
+    const kioskScreenMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    this.kioskScreenMesh = new THREE.InstancedMesh(kioskScreenGeo, kioskScreenMat, MAX_KIOSK_INSTANCES);
+    this.kioskScreenMesh.frustumCulled = false;
+    this.group.add(this.kioskScreenMesh);
+
+    const benchGeo = new THREE.BoxGeometry(0.7, 0.48, 2.1);
+    const benchMat = new THREE.MeshStandardMaterial({
+      color: 0x78350f,
+      roughness: 0.72,
+      metalness: 0.15,
+    });
+    this.benchMesh = new THREE.InstancedMesh(benchGeo, benchMat, MAX_BENCH_INSTANCES);
+    this.benchMesh.frustumCulled = false;
+    this.group.add(this.benchMesh);
+
+    const droneGeo = new THREE.OctahedronGeometry(0.36, 0);
+    const droneMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.25,
+      roughness: 0.25,
+      metalness: 0.75,
+    });
+    this.cityDroneMesh = new THREE.InstancedMesh(droneGeo, droneMat, CITY_DRONE_COUNT);
+    this.cityDroneMesh.frustumCulled = false;
+    this.group.add(this.cityDroneMesh);
+
+    for (let i = 0; i < CITY_DRONE_COUNT; i++) {
+      const alongZ = i % 2 === 0;
+      const side = i % 4 < 2 ? 1 : -1;
+      const roadLine = ((Math.floor(i / 4) % 3) - 1) * CHUNK_SIZE;
+      const sidewalkOffset = side * 20.5;
+      const dir = i % 2 === 0 ? 1 : -1;
+      this.cityDrones.push({
+        x: alongZ ? roadLine + sidewalkOffset : ((i * 79) % 520) - 260,
+        y: 3.6 + (i % 4) * 0.75,
+        z: alongZ ? ((i * 83) % 520) - 260 : roadLine + sidewalkOffset,
+        dirX: alongZ ? 0 : dir,
+        dirZ: alongZ ? dir : 0,
+        speed: 4.5 + (i % 5) * 0.8,
+        phase: i * 0.9,
+      });
+    }
+
+    this.disposables.push(
+      kioskBodyGeo,
+      kioskBodyMat,
+      kioskAwningGeo,
+      kioskAwningMat,
+      kioskScreenGeo,
+      kioskScreenMat,
+      benchGeo,
+      benchMat,
+      droneGeo,
+      droneMat,
+    );
 
     // 6. Rooftop Aviation Beacons
     const beaconGeo = new THREE.SphereGeometry(1, 8, 8);
@@ -1474,18 +1595,24 @@ export class CoruscantWorld {
     this.disposables.push(speederGeo, speederHullMat, thrusterGeo, thrusterMat);
 
     const hullColors = ['#334155', '#475569', '#1e293b', '#7c2d12', '#1e3a5f', '#4c1d95'];
-    const laneAltitudes = [12, 19, 28, 42, 62, 88, 108, 124];
+    const laneAltitudes = [22, 30, 42, 62, 88, 108, 124];
+    const skyCorridors = [-640, -320, 0, -320];
     for (let i = 0; i < FLYING_CAR_COUNT; i++) {
       const axisZ = i % 2 === 0;
       const sign = i % 4 < 2 ? 1 : -1;
-      const corridorBase = ((Math.floor(i / 4) % 5) - 2) * 320;
+      const corridorBase = skyCorridors[Math.floor(i / 4) % skyCorridors.length];
       const laneSide = (sign > 0 ? 1 : -1) * (8 + (i % 3) * 6);
       const altitude = laneAltitudes[i % laneAltitudes.length] + (Math.random() - 0.5) * 4;
+      let cxInit = axisZ ? corridorBase + laneSide : (Math.random() - 0.5) * 1200;
+      const czInit = axisZ ? (Math.random() - 0.5) * 1200 : corridorBase + laneSide;
+      if (this.isInBeachNoTrafficZone(cxInit, czInit)) {
+        cxInit = -50 - ((i * 53) % 520);
+      }
 
       this.flyingCars.push({
-        x: axisZ ? corridorBase + laneSide : (Math.random() - 0.5) * 1300,
+        x: cxInit,
         y: altitude,
-        z: axisZ ? (Math.random() - 0.5) * 1300 : corridorBase + laneSide,
+        z: czInit,
         dirX: axisZ ? 0 : sign,
         dirZ: axisZ ? sign : 0,
         speed: 32 + Math.random() * 44,
@@ -1501,7 +1628,7 @@ export class CoruscantWorld {
     if (this.flyingCarMesh.instanceColor) this.flyingCarMesh.instanceColor.needsUpdate = true;
     if (this.flyingCarGlowMesh.instanceColor) this.flyingCarGlowMesh.instanceColor.needsUpdate = true;
 
-    // 8b. Ground Street Cars (Moscow / Earth road traffic)
+    // 8b. Ground Street Cars (Strictly road-locked traffic)
     const groundCarGeo = buildGroundCarGeometry();
     const groundCarMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -1522,19 +1649,32 @@ export class CoruscantWorld {
     this.disposables.push(groundCarGeo, groundCarMat, headTailGeo, headTailMat);
 
     const earthCarColors = ['#e2e8f0', '#1e293b', '#dc2626', '#2563eb', '#facc15', '#475569', '#059669'];
+    // Even highway grid coordinates guarantee continuous N-S and E-W asphalt arteries
+    const roadHighwaysX = [-640, 0];
+    const roadHighwaysZ = [-640, 0, 640];
     for (let i = 0; i < GROUND_CAR_COUNT; i++) {
       const axisZ = i % 2 === 0;
       const sign = i % 4 < 2 ? 1 : -1;
-      const corridorBase = ((Math.floor(i / 4) % 5) - 2) * CHUNK_SIZE;
-      const laneSide = (sign > 0 ? 1 : -1) * (5.2 + (i % 2) * 5.2);
+      const laneMag = 4.6 + (i % 2) * 5.2;
+      // Right-hand traffic: +Z drives on -X side of center, -Z on +X; +X drives on +Z side, -X on -Z
+      const signedLane = axisZ ? -sign * laneMag : sign * laneMag;
+      const gxInit = axisZ
+        ? roadHighwaysX[Math.floor(i / 4) % roadHighwaysX.length] + signedLane
+        : -580 + ((i * 67) % 860);
+      const gzInit = axisZ
+        ? -580 + ((i * 73) % 1160)
+        : roadHighwaysZ[Math.floor(i / 4) % roadHighwaysZ.length] + signedLane;
       this.groundCars.push({
-        x: axisZ ? corridorBase + laneSide : (Math.random() - 0.5) * 1200,
+        x: gxInit,
         y: 0.02,
-        z: axisZ ? (Math.random() - 0.5) * 1200 : corridorBase + laneSide,
+        z: gzInit,
         dirX: axisZ ? 0 : sign,
         dirZ: axisZ ? sign : 0,
-        speed: 10 + Math.random() * 8,
-        bobPhase: Math.random() * Math.PI * 2,
+        speed: 11 + (i % 6) * 1.4,
+        bobPhase: (i * 0.7) % (Math.PI * 2),
+        laneMag,
+        lastInterX: 99999,
+        lastInterZ: 99999,
       });
       _color.set(earthCarColors[i % earthCarColors.length]);
       this.groundCarMesh.setColorAt(i, _color);
@@ -1592,9 +1732,132 @@ export class CoruscantWorld {
     }
     if (this.pedestrianMesh.instanceColor) this.pedestrianMesh.instanceColor.needsUpdate = true;
 
-    // 10. Layered 3D Cloud Sea (Y = 74..132m) with sun-lit volumetric shading
+    // 9b. Peaceful Beach Visitors (Sunbathers on loungers, shoreline relaxers & swimmers in the sea)
+    const beachBodyGeo = new THREE.CapsuleGeometry(0.21, 0.88, 6, 10);
+    const beachBodyMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.65,
+      metalness: 0.05,
+    });
+    this.beachVisitorBodyMesh = new THREE.InstancedMesh(
+      beachBodyGeo,
+      beachBodyMat,
+      MAX_BEACH_VISITORS,
+    );
+    this.beachVisitorBodyMesh.frustumCulled = false;
+    this.group.add(this.beachVisitorBodyMesh);
+
+    const beachHeadGeo = new THREE.SphereGeometry(0.165, 10, 8);
+    const beachHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.56,
+      metalness: 0.02,
+    });
+    this.beachVisitorHeadMesh = new THREE.InstancedMesh(
+      beachHeadGeo,
+      beachHeadMat,
+      MAX_BEACH_VISITORS,
+    );
+    this.beachVisitorHeadMesh.frustumCulled = false;
+    this.group.add(this.beachVisitorHeadMesh);
+    this.disposables.push(beachBodyGeo, beachBodyMat, beachHeadGeo, beachHeadMat);
+
+    const swimwearColors = [
+      '#fb7185',
+      '#38bdf8',
+      '#fbbf24',
+      '#10b981',
+      '#f97316',
+      '#a855f7',
+      '#ec4899',
+      '#06b6d4',
+    ];
+    const skinTones = ['#e7b593', '#d9a17a', '#c98e67', '#f0c6a8', '#b87d58'];
+
+    // Sunbathers lying on coastal loungers
+    for (const cz of [-1, 0, 1]) {
+      const originZ = cz * CHUNK_SIZE;
+      for (let u = 0; u < 6; u++) {
+        if (this.beachVisitors.length >= 13) break;
+        if ((u + Math.abs(cz)) % 4 === 0) continue;
+        const ux = 592 + hash2(2, cz, 710 + u * 2) * 24;
+        const uz = originZ + (u - 2.5) * 46 + (hash2(2, cz, 711 + u * 2) - 0.5) * 14;
+        if (cz === 0 && Math.abs(uz) < 28) continue;
+        const uy = computeBeachSlopeY(ux);
+        this.beachVisitors.push({
+          mode: 'lounger',
+          baseX: ux + 1.5,
+          baseY: uy + 0.36,
+          baseZ: uz + 0.35,
+          yaw: 0,
+          speed: 0.7 + hash2(2, cz, 900 + u) * 0.4,
+          phase: hash2(2, cz, 920 + u) * Math.PI * 2,
+          loopRx: 0,
+          loopRz: 0,
+          scale: 0.94 + hash2(2, cz, 940 + u) * 0.14,
+        });
+      }
+    }
+
+    // Relaxers standing/strolling along the warm shoreline sand
+    for (let s = 0; s < 13 && this.beachVisitors.length < MAX_BEACH_VISITORS; s++) {
+      let sz = -375 + s * 62 + (hash2(2, s, 961) - 0.5) * 22;
+      if (Math.abs(sz) < 26) sz += sz >= 0 ? 32 : -32;
+      if (sz > -38 && sz < -18) sz = -44;
+      const sx = 614 + hash2(2, s, 962) * 11;
+      this.beachVisitors.push({
+        mode: 'shore',
+        baseX: sx,
+        baseY: computeBeachSlopeY(sx),
+        baseZ: sz,
+        yaw: -Math.PI * 0.5 + (hash2(2, s, 963) - 0.5) * 0.8,
+        speed: 0.8 + hash2(2, s, 964) * 0.5,
+        phase: hash2(2, s, 965) * Math.PI * 2,
+        loopRx: 1.4 + hash2(2, s, 966) * 1.4,
+        loopRz: 2.2 + hash2(2, s, 967) * 2.5,
+        scale: 0.92 + hash2(2, s, 968) * 0.16,
+      });
+    }
+
+    // Swimmers actively swimming in shallow and mid coastal water
+    let swimIdx = 0;
+    while (this.beachVisitors.length < MAX_BEACH_VISITORS) {
+      let sz = -380 + swimIdx * 36 + (hash2(2, swimIdx, 981) - 0.5) * 14;
+      if (sz > -44 && sz < -12) sz += 36;
+      const sx = 634 + hash2(2, swimIdx, 982) * 58;
+      this.beachVisitors.push({
+        mode: 'swim',
+        baseX: sx,
+        baseY: WATER_SURFACE_Y,
+        baseZ: sz,
+        yaw: 0,
+        speed: 0.32 + hash2(2, swimIdx, 983) * 0.24,
+        phase: hash2(2, swimIdx, 984) * Math.PI * 2,
+        loopRx: 4.5 + hash2(2, swimIdx, 985) * 5.0,
+        loopRz: 7.5 + hash2(2, swimIdx, 986) * 7.5,
+        scale: 0.94 + hash2(2, swimIdx, 987) * 0.14,
+      });
+      swimIdx++;
+    }
+
+    for (let i = 0; i < this.beachVisitors.length; i++) {
+      _color.set(swimwearColors[i % swimwearColors.length]);
+      this.beachVisitorBodyMesh.setColorAt(i, _color);
+      _color.set(skinTones[i % skinTones.length]);
+      this.beachVisitorHeadMesh.setColorAt(i, _color);
+    }
+    this.beachVisitorBodyMesh.count = this.beachVisitors.length;
+    this.beachVisitorHeadMesh.count = this.beachVisitors.length;
+    if (this.beachVisitorBodyMesh.instanceColor) this.beachVisitorBodyMesh.instanceColor.needsUpdate = true;
+    if (this.beachVisitorHeadMesh.instanceColor) this.beachVisitorHeadMesh.instanceColor.needsUpdate = true;
+
+    // 10. Layered 3D Cloud Sea (Y = 74..152m) with 2x2 realistic morphology atlas & volumetric shading
     const cloudTex = createCloudTexture();
     const cloudGeo = new THREE.PlaneGeometry(1, 1);
+    const cloudInfoArray = new Float32Array(CLOUD_COUNT * 4);
+    const cloudInfoAttr = new THREE.InstancedBufferAttribute(cloudInfoArray, 4);
+    cloudGeo.setAttribute('aCloudInfo', cloudInfoAttr);
+
     this.cloudMaterial = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -1608,10 +1871,13 @@ export class CoruscantWorld {
         uOpacity: { value: 0.45 },
       },
       vertexShader: `
-        varying vec2 vUv;
+        attribute vec4 aCloudInfo;
+        varying vec2 vLocalUv;
+        varying vec4 vCloudInfo;
         varying vec3 vWorldPos;
         void main() {
-          vUv = uv;
+          vLocalUv = uv;
+          vCloudInfo = aCloudInfo;
           vec4 pos = vec4(position, 1.0);
           #ifdef USE_INSTANCING
             pos = instanceMatrix * pos;
@@ -1628,28 +1894,54 @@ export class CoruscantWorld {
         uniform vec3 uSunColor;
         uniform float uNightFactor;
         uniform float uOpacity;
-        varying vec2 vUv;
+        varying vec2 vLocalUv;
+        varying vec4 vCloudInfo;
         varying vec3 vWorldPos;
 
         void main() {
-          vec4 tex = texture2D(uMap, vUv);
-          float alpha = tex.a * uOpacity;
+          // Select quadrant from 2x2 cloud atlas: 0=cumulus, 1=stratocumulus, 2=humilis, 3=cirrus
+          float tileIdx = vCloudInfo.x;
+          float colIdx = mod(tileIdx, 2.0);
+          float rowIdx = 1.0 - floor(tileIdx * 0.5);
+          vec2 tileOrigin = vec2(colIdx, rowIdx) * 0.5;
+
+          float uMirrored = vCloudInfo.y < 0.0 ? (1.0 - vLocalUv.x) : vLocalUv.x;
+          float seed = vCloudInfo.z * 6.2831;
+          // Delicate organic fBM-style wispy edge distortion so shapes never look stamped
+          vec2 wispShift = vec2(
+            sin(vLocalUv.y * 13.0 + seed) * 0.018 + cos(vLocalUv.x * 19.0 - seed) * 0.009,
+            cos(vLocalUv.x * 11.0 + seed * 1.3) * 0.016 + sin(vLocalUv.y * 17.0 + seed) * 0.008
+          );
+          vec2 localSample = clamp(vec2(uMirrored, vLocalUv.y) + wispShift, 0.018, 0.982);
+          vec2 atlasUv = tileOrigin + localSample * 0.5;
+
+          vec4 tex = texture2D(uMap, atlasUv);
+          float densityVar = mix(0.84, 1.15, vCloudInfo.z);
+          float alpha = tex.a * uOpacity * densityVar;
           if (alpha < 0.01) discard;
 
-          // Distance soft fade near camera to avoid harsh billboard pop
-          float camDist = length(vWorldPos - cameraPosition);
-          alpha *= smoothstep(14.0, 56.0, camDist);
+          // Smooth fade near camera & near horizon wrap boundary
+          vec3 camDelta = vWorldPos - cameraPosition;
+          float camDist = length(camDelta);
+          float horizDist = length(camDelta.xz);
+          alpha *= smoothstep(16.0, 62.0, camDist);
+          alpha *= smoothstep(690.0, 460.0, horizDist);
+          if (alpha < 0.01) discard;
 
-          float topShade = smoothstep(0.15, 0.88, vUv.y);
-          vec3 shadowTint = mix(uCloudTint * 0.68, vec3(0.10, 0.14, 0.24), uNightFactor * 0.72);
-          vec3 litTint = uCloudTint * (1.06 - uNightFactor * 0.28);
-          vec3 col = mix(shadowTint, litTint, topShade);
+          // Convective base shadow vs sunlit cauliflower crown + directional rim glow
+          float topShade = smoothstep(0.20, 0.84, vLocalUv.y);
+          float internalDepth = smoothstep(0.75, 1.0, tex.r);
+          vec3 shadowTint = mix(uCloudTint * vec3(0.68, 0.72, 0.80), vec3(0.09, 0.13, 0.23), uNightFactor * 0.76);
+          vec3 litTint = uCloudTint * (1.04 - uNightFactor * 0.28) * mix(0.95, 1.07, internalDepth);
+          vec3 col = mix(shadowTint, litTint, clamp(topShade * 0.82 + 0.18, 0.0, 1.0));
 
-          vec3 viewDir = normalize(vWorldPos - cameraPosition);
-          float forwardScatter = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 4.0);
-          col += uSunColor * forwardScatter * (1.0 - uNightFactor * 0.78) * 0.34;
+          vec3 viewDir = normalize(camDelta);
+          vec3 sunNorm = normalize(uSunDir);
+          float forwardScatter = pow(max(dot(viewDir, sunNorm), 0.0), 3.6);
+          float silverLining = (1.0 - smoothstep(0.12, 0.68, tex.a)) * (0.35 + 0.65 * topShade);
+          col += uSunColor * (forwardScatter * 0.34 + silverLining * 0.14) * (1.0 - uNightFactor * 0.8);
 
-          gl_FragColor = vec4(col, alpha);
+          gl_FragColor = vec4(col, min(0.92, alpha));
         }
       `,
     });
@@ -1659,22 +1951,72 @@ export class CoruscantWorld {
     this.group.add(this.cloudMesh);
     this.disposables.push(cloudTex, cloudGeo, this.cloudMaterial);
 
-    const cloudLayers = [76, 96, 118];
+    const cloudLayers = [76, 98, 128];
+    const clusterCount = 48;
+    const clusterCenters: Array<{ x: number; z: number; layer: number; baseTile: number }> = [];
+    for (let c = 0; c < clusterCount; c++) {
+      const layer = c % 3;
+      const baseTile = layer === 2 ? (c % 2 === 0 ? 3 : 1) : (c % 3);
+      clusterCenters.push({
+        x: (Math.random() - 0.5) * 1320,
+        z: (Math.random() - 0.5) * 1320,
+        layer,
+        baseTile,
+      });
+    }
+
     for (let i = 0; i < CLOUD_COUNT; i++) {
-      const layer = i % 3;
-      const rot = Math.random() * Math.PI * 2;
+      const isClustered = i < clusterCount * 4;
+      const cluster = clusterCenters[i % clusterCount];
+      const layer = isClustered ? cluster.layer : (i % 3);
+      const tile = isClustered
+        ? (i % 7 === 0 ? (cluster.baseTile + 1) % 3 : cluster.baseTile)
+        : (i % 4);
+      const ox = isClustered
+        ? cluster.x + (Math.random() - 0.5) * 145
+        : (Math.random() - 0.5) * 1350;
+      const oz = isClustered
+        ? cluster.z + (Math.random() - 0.5) * 125
+        : (Math.random() - 0.5) * 1350;
+      const oy =
+        cloudLayers[layer] +
+        (tile === 3 ? 16 : 0) +
+        (Math.random() - 0.5) * 14;
+      // Keep clouds upright with only subtle gentle atmospheric tilt
+      const rot = (Math.random() - 0.5) * 0.18;
+      const scaleX =
+        tile === 1
+          ? 165 + Math.random() * 145
+          : tile === 3
+            ? 175 + Math.random() * 155
+            : 105 + Math.random() * 125;
+      const scaleY =
+        tile === 0
+          ? 64 + Math.random() * 52
+          : tile === 1
+            ? 46 + Math.random() * 34
+            : tile === 3
+              ? 40 + Math.random() * 32
+              : 52 + Math.random() * 44;
+
+      cloudInfoArray[i * 4] = tile;
+      cloudInfoArray[i * 4 + 1] = Math.random() > 0.5 ? 1 : -1;
+      cloudInfoArray[i * 4 + 2] = Math.random();
+      cloudInfoArray[i * 4 + 3] = layer;
+
       this.cloudPuffs.push({
-        ox: (Math.random() - 0.5) * 1350,
-        oy: cloudLayers[layer] + (Math.random() - 0.5) * 14,
-        oz: (Math.random() - 0.5) * 1350,
-        scaleX: 110 + Math.random() * 140,
-        scaleY: 44 + Math.random() * 52,
+        ox,
+        oy,
+        oz,
+        scaleX,
+        scaleY,
         rot,
         cosRot: Math.cos(rot),
         sinRot: Math.sin(rot),
         layer,
       });
     }
+    cloudInfoAttr.needsUpdate = true;
 
     // 11. Velocity-Reactive 3D Precipitation (strictly outside vehicle cabin!)
     this.rainPositions = new Float32Array(RAIN_COUNT * 6);
@@ -2173,6 +2515,7 @@ export class CoruscantWorld {
     });
     const domeBeam1 = new THREE.Mesh(domeBeamGeo, domeBeamMat);
     domeBeam1.position.set(0, 12, -38);
+    domeBeam1.visible = false;
     this.domeEdgeGroup.add(domeBeam1);
 
     const beaconPillarGeo = new THREE.CylinderGeometry(0.8, 1.1, 14, 8);
@@ -2564,6 +2907,41 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     return best ? { spot: best, distance: bestDist } : null;
   }
 
+  public getNearestCitySpot(x: number, z: number): { spot: CitySpotInfo; distance: number } | null {
+    let best: CitySpotInfo | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.citySpots.length; i++) {
+      const s = this.citySpots[i];
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best ? { spot: best, distance: bestDist } : null;
+  }
+
+  public isPointOnDrivableRoad(x: number, z: number): boolean {
+    if (this.isInBeachNoTrafficZone(x, z)) return false;
+    const biome = BIOMES[this.biomeId];
+    const cx = Math.round(x / CHUNK_SIZE);
+    const cz = Math.round(z / CHUNK_SIZE);
+    const zone = getChunkZone(cx, cz, biome.openThreshold, this.worldSeed);
+    if (zone === 'beach' || zone === 'ocean') return false;
+    const lx = x - cx * CHUNK_SIZE;
+    const lz = z - cz * CHUNK_SIZE;
+    const arms = getChunkRoadArms(cx, cz, this.worldSeed);
+    const halfW = 16.5;
+    const onHub = Math.abs(lx) <= halfW && Math.abs(lz) <= halfW;
+    const onNS = Math.abs(lx) <= halfW && ((lz < 0 && arms.n) || (lz > 0 && arms.s));
+    const onEW = Math.abs(lz) <= halfW && ((lx < 0 && arms.w) || (lx > 0 && arms.e));
+    if (!onHub && !onNS && !onEW) return false;
+    if (cx === 1 && Math.abs(cz) <= 3 && !arms.w && Math.abs(x - getRiverCenterX(z)) <= RIVER_HALF_W + 2) {
+      return false;
+    }
+    return true;
+  }
+
   public getWorldSeed(): number {
     return this.worldSeed;
   }
@@ -2661,7 +3039,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     const activePeds = Math.floor(BIOMES[this.biomeId].pedCount * this.trafficScale);
     for (let i = 0; i < activePeds; i++) {
       const p = this.pedestrians[i];
-      if (!p || p.knocked) continue;
+      if (!p || p.knocked || this.isInBeachNoTrafficZone(p.x, p.z)) continue;
       const dx = p.x - originX;
       const dz = p.z - originZ;
       const forwardDist = dx * dirX + dz * dirZ;
@@ -2747,7 +3125,11 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
   }
 
   public isAtBeach(x: number, z: number): boolean {
-    return x >= 460 && x <= 860 && Math.abs(z) <= 500;
+    return x >= 445 && x <= 885 && Math.abs(z) <= 520;
+  }
+
+  public isInBeachNoTrafficZone(x: number, z: number): boolean {
+    return x >= 360 && x <= 1050 && Math.abs(z) <= 580;
   }
 
   public isOverRiverBridge(x: number, z: number): boolean {
@@ -2919,6 +3301,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.activeLakes.length = 0;
     this.landmarks.length = 0;
     this.specialSpots.length = 0;
+    this.citySpots.length = 0;
     this.hangars.length = 0;
     this.skyGates.length = 0;
     this.roadGates.length = 0;
@@ -2937,7 +3320,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     const foliagePalette = this.getSeasonalFoliagePalette(biome);
     const sOff = this.worldSeed;
     const towerCounts = [0, 0, 0];
-    const signCounts = [0, 0, 0, 0];
+    const signCounts = new Array<number>(this.signMeshes.length).fill(0);
     let trimCount = 0;
     let domeCount = 0;
     let plazaCount = 0;
@@ -2960,6 +3343,8 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     let bridgeCount = 0;
     let beaconCount = 0;
     let lampCount = 0;
+    let kioskCount = 0;
+    let benchCount = 0;
     let cafeCount = 0;
     let hotelCount = 0;
     let obsCount = 0;
@@ -3720,8 +4105,8 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             }
           }
 
-          if (biome.showSigns && !isPark && Math.abs(gx) <= 1 && Math.abs(gz) <= 1) {
-            const sIdx = Math.floor(hash2(cx, cz, seedBase + 11) * 4) % 4;
+          if (biome.showSigns && !isPark && Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && this.signMeshes.length > 0) {
+            const sIdx = Math.floor(hash2(cx, cz, seedBase + 11) * this.signMeshes.length) % this.signMeshes.length;
             if (signCounts[sIdx] < MAX_SIGN_PER_STYLE) {
               const faceTowardX = q % 2 === 0 ? 1 : -1;
               const signX = bx + faceTowardX * (baseW * 0.5 + 0.6);
@@ -3731,6 +4116,104 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               _dummy.scale.set(1.1, 1.1, 1);
               _dummy.updateMatrix();
               this.signMeshes[sIdx].setMatrixAt(signCounts[sIdx]++, _dummy.matrix);
+            }
+          }
+        }
+
+        // Street-level City Life: Roadside Conspiracy Monitors, Sidewalk Benches, Kiosks & Terminals
+        if ((zone === 'city' || isPark) && Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && !isRedSquareChunk && !isSerbosChunk) {
+          // 1. Eye-level Conspiracy Digital Monitors facing the boulevard (weighted toward first 6 conspiracy signs)
+          const totemCount = zone === 'city' ? 2 : 1;
+          for (let tm = 0; tm < totemCount; tm++) {
+            const side = tm % 2 === 0 ? 1 : -1;
+            const tz = originZ + (tm === 0 ? -42 : 46);
+            const tx = originX + side * 21.6;
+            if (isRiverCol && Math.abs(tx - getRiverCenterX(tz)) < RIVER_HALF_W + 8) continue;
+            const sIdx = Math.floor(hash2(cx, cz, sOff + 820 + tm) * Math.min(6, this.signMeshes.length));
+            if (signCounts[sIdx] < MAX_SIGN_PER_STYLE) {
+              if (trimCount < MAX_ACCENT_INSTANCES) {
+                _dummy.position.set(tx + side * 0.15, 2.2, tz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(0.32, 4.4, 0.32);
+                _dummy.updateMatrix();
+                this.trimMesh.setMatrixAt(trimCount++, _dummy.matrix);
+              }
+              _dummy.position.set(tx, 3.85, tz);
+              _dummy.rotation.set(0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+              _dummy.scale.set(0.42, 0.42, 1);
+              _dummy.updateMatrix();
+              this.signMeshes[sIdx].setMatrixAt(signCounts[sIdx]++, _dummy.matrix);
+            }
+          }
+
+          // 2. Sidewalk Benches along road edge
+          for (let b = 0; b < 3 && benchCount < MAX_BENCH_INSTANCES; b++) {
+            const side = b % 2 === 0 ? -1 : 1;
+            const bxS = originX + side * 20.6;
+            const bzS = originZ - 72 + b * 68;
+            if (isRiverCol && Math.abs(bxS - getRiverCenterX(bzS)) < RIVER_HALF_W + 8) continue;
+            _dummy.position.set(bxS, 0.24, bzS);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(1, 1, 1);
+            _dummy.updateMatrix();
+            this.benchMesh.setMatrixAt(benchCount++, _dummy.matrix);
+          }
+
+          // 3. Interactive Street Kiosk / Conspiracy Info Terminal / Street Informant
+          if (kioskCount < MAX_KIOSK_INSTANCES) {
+            const kSide = (cx + cz) % 2 === 0 ? 1 : -1;
+            const kx = originX + kSide * 22.8;
+            const kz = originZ + 28;
+            if (!(isRiverCol && Math.abs(kx - getRiverCenterX(kz)) < RIVER_HALF_W + 8)) {
+              const kindPick = Math.abs(cx * 3 + cz * 5 + sOff) % 3;
+              const spotKind =
+                kindPick === 0
+                  ? 'city_kiosk'
+                  : kindPick === 1
+                    ? 'conspiracy_terminal'
+                    : 'street_informant';
+
+              _dummy.position.set(kx, 1.28, kz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              this.kioskBodyMesh.setMatrixAt(kioskCount, _dummy.matrix);
+
+              _dummy.position.set(kx - kSide * 0.28, 2.58, kz);
+              _dummy.updateMatrix();
+              this.kioskAwningMesh.setMatrixAt(kioskCount, _dummy.matrix);
+
+              _dummy.position.set(kx - kSide * 1.32, 1.45, kz);
+              _dummy.updateMatrix();
+              this.kioskScreenMesh.setMatrixAt(kioskCount, _dummy.matrix);
+              _color.set(
+                spotKind === 'city_kiosk'
+                  ? '#fbbf24'
+                  : spotKind === 'conspiracy_terminal'
+                    ? '#ef4444'
+                    : '#38bdf8',
+              );
+              this.kioskScreenMesh.setColorAt(kioskCount, _color);
+              kioskCount++;
+
+              this.citySpots.push({
+                id: `cityspot_${cx}_${cz}`,
+                kind: spotKind,
+                name:
+                  spotKind === 'city_kiosk'
+                    ? 'Уличный киоск «Эспрессо и хот-дог»'
+                    : spotKind === 'conspiracy_terminal'
+                      ? 'Терминал «Секреты Купола»'
+                      : 'Уличный хроникёр и инсайдер',
+                actionLabel:
+                  spotKind === 'city_kiosk'
+                    ? 'Киоск: кофе/снек'
+                    : spotKind === 'conspiracy_terminal'
+                      ? 'Читать досье'
+                      : 'Поболтать у киоска',
+                x: kx - kSide * 3.2,
+                z: kz,
+              });
             }
           }
         }
@@ -4080,6 +4563,15 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.skyGateMesh.instanceMatrix.needsUpdate = true;
     this.roadGateMesh.count = roadGateCount;
     this.roadGateMesh.instanceMatrix.needsUpdate = true;
+    this.kioskBodyMesh.count = kioskCount;
+    this.kioskBodyMesh.instanceMatrix.needsUpdate = true;
+    this.kioskAwningMesh.count = kioskCount;
+    this.kioskAwningMesh.instanceMatrix.needsUpdate = true;
+    this.kioskScreenMesh.count = kioskCount;
+    this.kioskScreenMesh.instanceMatrix.needsUpdate = true;
+    if (this.kioskScreenMesh.instanceColor) this.kioskScreenMesh.instanceColor.needsUpdate = true;
+    this.benchMesh.count = benchCount;
+    this.benchMesh.instanceMatrix.needsUpdate = true;
     this.beaconMesh.count = beaconCount;
     this.beaconMesh.instanceMatrix.needsUpdate = true;
     if (this.beaconMesh.instanceColor) this.beaconMesh.instanceColor.needsUpdate = true;
@@ -4234,10 +4726,16 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         if (c.z - vehiclePos.z > carWrap) c.z -= carWrap * 2;
         else if (c.z - vehiclePos.z < -carWrap) c.z += carWrap * 2;
 
-        const hoverY = c.y + Math.sin(elapsed * 1.8 + c.bobPhase) * 0.35;
+        if (this.isInBeachNoTrafficZone(c.x, c.z)) {
+          c.x = -50 - ((i * 53) % 520);
+        }
+        const flyHidden = this.isInBeachNoTrafficZone(c.x, c.z);
+
+        const hoverY = flyHidden ? -9999 : c.y + Math.sin(elapsed * 1.8 + c.bobPhase) * 0.35;
         // Axis-aligned yaw rotation matrix: cy = dirZ, sy = dirX
-        const cy = c.dirZ;
-        const sy = c.dirX;
+        const cy = flyHidden ? 0 : c.dirZ;
+        const sy = flyHidden ? 0 : c.dirX;
+        const flyScale = flyHidden ? 0 : 1;
         const o = i * 16;
 
         flyArr[o] = cy;
@@ -4245,7 +4743,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         flyArr[o + 2] = -sy;
         flyArr[o + 3] = 0;
         flyArr[o + 4] = 0;
-        flyArr[o + 5] = 1;
+        flyArr[o + 5] = flyScale;
         flyArr[o + 6] = 0;
         flyArr[o + 7] = 0;
         flyArr[o + 8] = sy;
@@ -4262,7 +4760,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         flyGlowArr[o + 2] = -sy;
         flyGlowArr[o + 3] = 0;
         flyGlowArr[o + 4] = 0;
-        flyGlowArr[o + 5] = 1;
+        flyGlowArr[o + 5] = flyScale;
         flyGlowArr[o + 6] = 0;
         flyGlowArr[o + 7] = 0;
         flyGlowArr[o + 8] = sy;
@@ -4287,9 +4785,12 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.groundCarGlowMesh.count = activeGroundCars;
       const gArr = this.groundCarMesh.instanceMatrix.array as Float32Array;
       const gGlowArr = this.groundCarGlowMesh.instanceMatrix.array as Float32Array;
-      const gWrap = 560;
+      const gWrapHalf = CHUNK_SIZE * 2; // 640 -> full wrap 1280 = exact 4 chunks!
+      const gWrapSpan = CHUNK_SIZE * 4;
+      const earthOpen = BIOMES[this.biomeId].openThreshold;
       for (let i = 0; i < activeGroundCars; i++) {
         const c = this.groundCars[i];
+        const laneMag = c.laneMag ?? 5.2;
         const dxP = vehiclePos.x - c.x;
         const dzP = vehiclePos.z - c.z;
         const ahead = dxP * c.dirX + dzP * c.dirZ;
@@ -4300,14 +4801,110 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         c.x += c.dirX * effSpeed * delta;
         c.z += c.dirZ * effSpeed * delta;
 
-        if (c.x - vehiclePos.x > gWrap) c.x -= gWrap * 2;
-        else if (c.x - vehiclePos.x < -gWrap) c.x += gWrap * 2;
+        if (c.x - vehiclePos.x > gWrapHalf) c.x -= gWrapSpan;
+        else if (c.x - vehiclePos.x < -gWrapHalf) c.x += gWrapSpan;
 
-        if (c.z - vehiclePos.z > gWrap) c.z -= gWrap * 2;
-        else if (c.z - vehiclePos.z < -gWrap) c.z += gWrap * 2;
+        if (c.z - vehiclePos.z > gWrapHalf) c.z -= gWrapSpan;
+        else if (c.z - vehiclePos.z < -gWrapHalf) c.z += gWrapSpan;
 
-        const cy = c.dirZ;
-        const sy = c.dirX;
+        // Check chunk intersection & follow valid road arms strictly
+        const cx = Math.round(c.x / CHUNK_SIZE);
+        const cz = Math.round(c.z / CHUNK_SIZE);
+        const hubX = cx * CHUNK_SIZE;
+        const hubZ = cz * CHUNK_SIZE;
+        const dxHub = c.x - hubX;
+        const dzHub = c.z - hubZ;
+
+        if (
+          Math.abs(dxHub) < 11.5 &&
+          Math.abs(dzHub) < 11.5 &&
+          (c.lastInterX !== cx || c.lastInterZ !== cz)
+        ) {
+          c.lastInterX = cx;
+          c.lastInterZ = cz;
+          const arms = getChunkRoadArms(cx, cz, this.worldSeed);
+          const isValidNeighbor = (nx: number, nz: number): boolean => {
+            if (this.isInBeachNoTrafficZone(nx * CHUNK_SIZE, nz * CHUNK_SIZE)) return false;
+            const zType = getChunkZone(nx, nz, earthOpen, this.worldSeed);
+            return zType !== 'beach' && zType !== 'ocean';
+          };
+
+          const opts: { dx: number; dz: number; score: number }[] = [];
+          const canN = arms.n && isValidNeighbor(cx, cz - 1);
+          const canS = arms.s && isValidNeighbor(cx, cz + 1);
+          const canE = arms.e && isValidNeighbor(cx + 1, cz);
+          const canW =
+            arms.w &&
+            isValidNeighbor(cx - 1, cz) &&
+            !(cx === 1 && Math.abs(cz) <= 3 && !arms.w);
+
+          if (canN) opts.push({ dx: 0, dz: -1, score: c.dirZ === -1 ? 3 : c.dirZ === 1 ? 0 : 2 });
+          if (canS) opts.push({ dx: 0, dz: 1, score: c.dirZ === 1 ? 3 : c.dirZ === -1 ? 0 : 2 });
+          if (canE) opts.push({ dx: 1, dz: 0, score: c.dirX === 1 ? 3 : c.dirX === -1 ? 0 : 2 });
+          if (canW) opts.push({ dx: -1, dz: 0, score: c.dirX === -1 ? 3 : c.dirX === 1 ? 0 : 2 });
+
+          if (opts.length > 0) {
+            const straight = opts.find((o) => o.score === 3);
+            const turns = opts.filter((o) => o.score === 2);
+            let chosen = opts[0];
+            if (straight && (turns.length === 0 || Math.sin(elapsed * 3.1 + i * 1.7) > -0.45)) {
+              chosen = straight;
+            } else if (turns.length > 0) {
+              chosen = turns[(i + Math.abs(cx + cz)) % turns.length];
+            }
+            if (chosen.dx !== c.dirX || chosen.dz !== c.dirZ) {
+              c.dirX = chosen.dx;
+              c.dirZ = chosen.dz;
+              if (c.dirZ !== 0) {
+                c.x = hubX - c.dirZ * laneMag;
+              } else {
+                c.z = hubZ + c.dirX * laneMag;
+              }
+            }
+          } else {
+            // Dead-end near coast: reverse direction cleanly in opposite lane
+            c.dirX = -c.dirX;
+            c.dirZ = -c.dirZ;
+            if (c.dirZ !== 0) {
+              c.x = hubX - c.dirZ * laneMag;
+            } else {
+              c.z = hubZ + c.dirX * laneMag;
+            }
+          }
+        } else {
+          // Keep lateral lane alignment locked strictly onto the road centerlines
+          if (c.dirZ !== 0) {
+            c.x = hubX - c.dirZ * laneMag;
+          } else {
+            c.z = hubZ + c.dirX * laneMag;
+          }
+        }
+
+        let groundHidden = !this.isPointOnDrivableRoad(c.x, c.z);
+        if (groundHidden) {
+          // Snap back onto nearest highway artery around player
+          const snapCx = Math.round(vehiclePos.x / (CHUNK_SIZE * 2)) * 2;
+          const snapCz = Math.round(vehiclePos.z / (CHUNK_SIZE * 2)) * 2;
+          if (i % 2 === 0 && snapCx < 2) {
+            c.dirX = 0;
+            c.dirZ = i % 4 < 2 ? 1 : -1;
+            c.x = snapCx * CHUNK_SIZE - c.dirZ * laneMag;
+            c.z = snapCz * CHUNK_SIZE + ((i * 37) % 240) - 120;
+          } else {
+            c.dirX = -1;
+            c.dirZ = 0;
+            c.x = Math.min(0, snapCx * CHUNK_SIZE) - ((i * 29) % 260);
+            c.z = snapCz * CHUNK_SIZE + c.dirX * laneMag;
+          }
+          c.lastInterX = 99999;
+          c.lastInterZ = 99999;
+          groundHidden = !this.isPointOnDrivableRoad(c.x, c.z);
+        }
+
+        const cy = groundHidden ? 0 : c.dirZ;
+        const sy = groundHidden ? 0 : c.dirX;
+        const gScale = groundHidden ? 0 : 1;
+        const gY = groundHidden ? -9999 : 0;
         const o = i * 16;
 
         gArr[o] = cy;
@@ -4315,7 +4912,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         gArr[o + 2] = -sy;
         gArr[o + 3] = 0;
         gArr[o + 4] = 0;
-        gArr[o + 5] = 1;
+        gArr[o + 5] = gScale;
         gArr[o + 6] = 0;
         gArr[o + 7] = 0;
         gArr[o + 8] = sy;
@@ -4323,7 +4920,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         gArr[o + 10] = cy;
         gArr[o + 11] = 0;
         gArr[o + 12] = c.x;
-        gArr[o + 13] = 0;
+        gArr[o + 13] = gY;
         gArr[o + 14] = c.z;
         gArr[o + 15] = 1;
 
@@ -4332,7 +4929,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         gGlowArr[o + 2] = -sy;
         gGlowArr[o + 3] = 0;
         gGlowArr[o + 4] = 0;
-        gGlowArr[o + 5] = 1;
+        gGlowArr[o + 5] = gScale;
         gGlowArr[o + 6] = 0;
         gGlowArr[o + 7] = 0;
         gGlowArr[o + 8] = sy;
@@ -4340,12 +4937,54 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         gGlowArr[o + 10] = cy;
         gGlowArr[o + 11] = 0;
         gGlowArr[o + 12] = c.x + c.dirX * 2.15;
-        gGlowArr[o + 13] = 0.56;
+        gGlowArr[o + 13] = groundHidden ? -9999 : 0.56;
         gGlowArr[o + 14] = c.z + c.dirZ * 2.15;
         gGlowArr[o + 15] = 1;
       }
       this.groundCarMesh.instanceMatrix.needsUpdate = true;
       this.groundCarGlowMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 1c. Animate Hovering City Sidewalk Drones (city life detail)
+    const showDrones = spaceFactor < 0.65 && vehiclePos.y < 140 && (currentZone === 'city' || currentZone === 'park');
+    this.cityDroneMesh.visible = showDrones;
+    if (showDrones) {
+      const droneArr = this.cityDroneMesh.instanceMatrix.array as Float32Array;
+      const dWrap = CHUNK_SIZE;
+      for (let i = 0; i < this.cityDrones.length; i++) {
+        const d = this.cityDrones[i];
+        d.x += d.dirX * d.speed * delta;
+        d.z += d.dirZ * d.speed * delta;
+        if (d.x - vehiclePos.x > dWrap) d.x -= dWrap * 2;
+        else if (d.x - vehiclePos.x < -dWrap) d.x += dWrap * 2;
+        if (d.z - vehiclePos.z > dWrap) d.z -= dWrap * 2;
+        else if (d.z - vehiclePos.z < -dWrap) d.z += dWrap * 2;
+
+        const hidden = this.isInBeachNoTrafficZone(d.x, d.z);
+        const sc = hidden ? 0 : 1;
+        const bob = hidden ? -9999 : d.y + Math.sin(elapsed * 2.6 + d.phase) * 0.35;
+        const rot = elapsed * 1.8 + d.phase;
+        const cR = Math.cos(rot) * sc;
+        const sR = Math.sin(rot) * sc;
+        const o = i * 16;
+        droneArr[o] = cR;
+        droneArr[o + 1] = 0;
+        droneArr[o + 2] = -sR;
+        droneArr[o + 3] = 0;
+        droneArr[o + 4] = 0;
+        droneArr[o + 5] = sc;
+        droneArr[o + 6] = 0;
+        droneArr[o + 7] = 0;
+        droneArr[o + 8] = sR;
+        droneArr[o + 9] = 0;
+        droneArr[o + 10] = cR;
+        droneArr[o + 11] = 0;
+        droneArr[o + 12] = d.x;
+        droneArr[o + 13] = bob;
+        droneArr[o + 14] = d.z;
+        droneArr[o + 15] = 1;
+      }
+      this.cityDroneMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 2. Animate Street Pedestrians + Knockdown Physics on Impact + Avoid Parked Motorhome
@@ -4365,7 +5004,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       for (let i = 0; i < activePeds; i++) {
         const p = this.pedestrians[i];
 
-        if (!p.knocked && canHitPeds && carSpeed > 4.2) {
+        if (!p.knocked && canHitPeds && carSpeed > 4.2 && !this.isInBeachNoTrafficZone(p.x, p.z)) {
           const dx = p.x - vehiclePos.x;
           const dz = p.z - vehiclePos.z;
           if (dx * dx + dz * dz < 5.76) {
@@ -4407,7 +5046,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           }
           _dummy.position.set(p.x, p.y, p.z);
           _dummy.rotation.set(p.rotX, 0, p.rotZ);
-          _dummy.scale.setScalar(p.scale);
+          _dummy.scale.setScalar(this.isInBeachNoTrafficZone(p.x, p.z) ? 0 : p.scale);
           _dummy.updateMatrix();
           this.pedestrianMesh.setMatrixAt(i, _dummy.matrix);
           continue;
@@ -4423,6 +5062,10 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
 
         if (p.z - vehiclePos.z > pedWrap) p.z -= pedWrap * 2;
         else if (p.z - vehiclePos.z < -pedWrap) p.z += pedWrap * 2;
+
+        if (this.isInBeachNoTrafficZone(p.x, p.z)) {
+          p.x = -40 - ((i * 23) % 340);
+        }
 
         if (avoidParkedCar) {
           const dxC = p.x - carPos.x;
@@ -4470,7 +5113,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         }
 
         const strideBob = Math.abs(Math.sin(elapsed * 6.2 + p.phase)) * 0.09;
-        const sc = p.scale;
+        const sc = this.isInBeachNoTrafficZone(p.x, p.z) ? 0 : p.scale;
         const o = i * 16;
         pedArr[o] = cy * sc;
         pedArr[o + 1] = 0;
@@ -4492,6 +5135,84 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.pedestrianMesh.instanceMatrix.needsUpdate = true;
     } else {
       this.pedestrianMesh.visible = false;
+    }
+
+    // 2b. Animate Peaceful Beach Visitors (Sunbathers, Shoreline Relaxers, Swimmers)
+    const showBeachVisitors =
+      spaceFactor < 0.55 && vehiclePos.y < 140 && Math.abs(vehiclePos.x - 635) < 680;
+    this.beachVisitorBodyMesh.visible = showBeachVisitors;
+    this.beachVisitorHeadMesh.visible = showBeachVisitors;
+    if (showBeachVisitors) {
+      for (let i = 0; i < this.beachVisitors.length; i++) {
+        const v = this.beachVisitors[i];
+        const sc = v.scale;
+        if (v.mode === 'lounger') {
+          const breathe = Math.sin(elapsed * 1.6 + v.phase) * 0.015;
+          _dummy.rotation.order = 'XYZ';
+          _dummy.position.set(v.baseX, v.baseY + breathe, v.baseZ);
+          _dummy.rotation.set(0, 0, 1.32);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorBodyMesh.setMatrixAt(i, _dummy.matrix);
+
+          _dummy.position.set(v.baseX - 0.74 * sc, v.baseY + 0.21 * sc + breathe, v.baseZ);
+          _dummy.rotation.set(0, Math.sin(elapsed * 0.65 + v.phase) * 0.25, 0);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorHeadMesh.setMatrixAt(i, _dummy.matrix);
+        } else if (v.mode === 'shore') {
+          const t = elapsed * v.speed + v.phase;
+          const sx = v.baseX + Math.sin(t * 0.55) * v.loopRx;
+          const sz = v.baseZ + Math.cos(t * 0.42) * v.loopRz;
+          const sy = computeBeachSlopeY(sx);
+          const sway = Math.sin(elapsed * 2.1 + v.phase) * 0.04;
+          const lookYaw = v.yaw + Math.sin(t * 0.5) * 0.45;
+          _dummy.rotation.order = 'XYZ';
+          _dummy.position.set(sx, sy + 0.68 * sc + Math.abs(sway), sz);
+          _dummy.rotation.set(0, lookYaw, sway * 0.35);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorBodyMesh.setMatrixAt(i, _dummy.matrix);
+
+          _dummy.position.set(sx, sy + 1.52 * sc + Math.abs(sway), sz);
+          _dummy.rotation.set(0, lookYaw, 0);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorHeadMesh.setMatrixAt(i, _dummy.matrix);
+        } else {
+          const t = elapsed * v.speed + v.phase;
+          const sx = v.baseX + Math.sin(t) * v.loopRx;
+          const sz = v.baseZ + Math.cos(t) * v.loopRz;
+          const vxDt = Math.cos(t) * v.loopRx * v.speed;
+          const vzDt = -Math.sin(t) * v.loopRz * v.speed;
+          const swimYaw = Math.atan2(vxDt, vzDt);
+          const bob = Math.sin(elapsed * 2.8 + v.phase) * 0.055;
+          const roll = Math.sin(elapsed * 4.4 + v.phase) * 0.22;
+
+          _dummy.rotation.order = 'YXZ';
+          _dummy.position.set(sx, WATER_SURFACE_Y - 0.22 + bob, sz);
+          _dummy.rotation.set(1.42, swimYaw, roll);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorBodyMesh.setMatrixAt(i, _dummy.matrix);
+
+          const fwdX = Math.sin(swimYaw);
+          const fwdZ = Math.cos(swimYaw);
+          _dummy.rotation.order = 'XYZ';
+          _dummy.position.set(
+            sx + fwdX * 0.74 * sc,
+            WATER_SURFACE_Y - 0.04 + bob,
+            sz + fwdZ * 0.74 * sc,
+          );
+          _dummy.rotation.set(0, swimYaw, 0);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.beachVisitorHeadMesh.setMatrixAt(i, _dummy.matrix);
+        }
+      }
+      _dummy.rotation.order = 'XYZ';
+      this.beachVisitorBodyMesh.instanceMatrix.needsUpdate = true;
+      this.beachVisitorHeadMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 3. Animate 3D Cloud Sea (direct Float32Array billboard matrix writes + sun-lit shader)
@@ -4524,7 +5245,8 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       const cArr = this.cloudMesh.instanceMatrix.array as Float32Array;
       for (let i = 0; i < activeClouds; i++) {
         const p = this.cloudPuffs[i];
-        p.ox += delta * (1.8 + p.layer * 0.9);
+        p.ox += delta * (1.5 + p.layer * 0.75);
+        p.oz += delta * (0.35 + p.layer * 0.2);
         const wx =
           vehiclePos.x +
           ((((p.ox - vehiclePos.x + cloudWrap) % (cloudWrap * 2)) + cloudWrap * 2) % (cloudWrap * 2) -
@@ -4533,7 +5255,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           vehiclePos.z +
           ((((p.oz - vehiclePos.z + cloudWrap) % (cloudWrap * 2)) + cloudWrap * 2) % (cloudWrap * 2) -
             cloudWrap);
-        const wy = p.oy + Math.sin(elapsed * 0.25 + i) * 1.2;
+        const wy = p.oy + Math.sin(elapsed * 0.22 + i) * 1.1;
 
         const cR = p.cosRot;
         const sR = p.sinRot;

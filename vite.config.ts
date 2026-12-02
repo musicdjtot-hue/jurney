@@ -1,14 +1,32 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+function safeViteClientTransport(): Plugin {
+  return {
+    name: 'safe-vite-client-transport',
+    apply: 'serve',
+    enforce: 'post',
+    transform(code, id) {
+      if (id.includes('vite/dist/client/client.mjs') || id.includes('@vite/client')) {
+        return code.replace(
+          'ws.send(JSON.stringify(data));',
+          'if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));',
+        );
+      }
+      return null;
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      safeViteClientTransport(),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -87,7 +105,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: process.env.DISABLE_HMR !== 'true',
+          enabled: false,
           type: 'module',
         },
       }),
@@ -98,8 +116,10 @@ export default defineConfig(() => {
       },
     },
     server: {
-      hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      hmr: false as const,
+      ws: false as const,
+      watch: null,
+      forwardConsole: false as const,
     },
   };
 });

@@ -12,7 +12,7 @@ const tmpOutDir = path.join(rootDir, '.tmp-standalone');
 const targetDir = path.join(rootDir, 'public', 'downloads');
 const targetFile = path.join(targetDir, 'cyber_horizon.html');
 const apkZipTargetFile = path.join(targetDir, 'coruscant_horizon_android17_apk.zip');
-const facePhotoPath = path.join(rootDir, 'public', 'assets', 'aistudio', '1791008464301_391386f9.jpg');
+const facePhotoPath = path.join(rootDir, 'public', 'assets', 'aistudio', 'IMG_20251108_1404042_3246a7c8.jpg');
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);

@@ -56,6 +56,7 @@ import {
   type AudioSettings,
   type AutopilotMode,
   type CabinThemeId,
+  type CitySpotInfo,
   type CompanionLocation,
   type ControlInputs,
   type GameplaySettings,
@@ -98,6 +99,9 @@ const _camPos = new THREE.Vector3();
 const _aimTarget = new THREE.Vector3();
 const _boltDir = new THREE.Vector3();
 const _previewTarget = new THREE.Vector3();
+const _summonStartPos = new THREE.Vector3();
+const _summonTargetPos = new THREE.Vector3();
+const _summonObstacles: BuildingFootprint[] = [];
 
 const SEASON_CYCLE: SeasonId[] = ['spring', 'summer', 'autumn', 'winter'];
 const SEASON_LABELS: Record<SeasonId, string> = {
@@ -364,6 +368,19 @@ export class CoruscantEngine {
   private prevTurnBlinkLit = false;
   private cabinSeatsReclined = false;
   private cabinMonitorOpen = false;
+  private cabinWipersOn = false;
+  private cameraZoom = 1.0;
+  private vehicleSummon: {
+    active: boolean;
+    startHeading: number;
+    targetHeading: number;
+    progress: number;
+    duration: number;
+    floorY: number;
+    toWater: boolean;
+    arcHeight: number;
+  } | null = null;
+  private citySpotActionCooldown = 0;
   private engineRunning = true;
   private engineHintCooldown = 0;
   private leftWindowOpen = false;
@@ -794,7 +811,12 @@ export class CoruscantEngine {
   };
 
   private schedulePoliceDispatch(): void {
-    if (this.rpgCombat.policeWanted || this.policeDispatchTimer > 0 || this.policeCooldown > 0) {
+    if (
+      this.inBeachMicroclimate ||
+      this.rpgCombat.policeWanted ||
+      this.policeDispatchTimer > 0 ||
+      this.policeCooldown > 0
+    ) {
       return;
     }
     this.policeDispatchTimer = 30.0;
@@ -876,7 +898,7 @@ export class CoruscantEngine {
       this.audio.playPunchHit();
     }
 
-    if (this.physics.activeFloorY < 1) {
+    if (!this.inBeachMicroclimate && this.physics.activeFloorY < 1) {
       const horizLen = Math.hypot(dirX, dirZ) || 1;
       const pedDirX = dirX / horizLen;
       const pedDirZ = dirZ / horizLen;
@@ -1197,6 +1219,93 @@ export class CoruscantEngine {
       );
     }
     this.saveGame(false);
+  }
+
+  public toggleCabinWipers(): void {
+    this.cabinWipersOn = !this.cabinWipersOn;
+    this.quests.showToast(
+      this.cabinWipersOn ? 'Дворники на лобовом стекле включены' : 'Дворники выключены',
+      2.2,
+    );
+    this.saveGame(false);
+  }
+
+  public setCameraZoom(zoom: number): void {
+    this.cameraZoom = THREE.MathUtils.clamp(zoom, 1.0, 4.5);
+  }
+
+  public captureCameraPhoto(): string | null {
+    if (this.disposed || this.contextLost) return null;
+    try {
+      this.postFx.render();
+      return this.renderer.domElement.toDataURL('image/jpeg', 0.85);
+    } catch {
+      return null;
+    }
+  }
+
+  public summonVehicleToPlayer(): void {
+    if (this.interiorMode !== 'none') {
+      this.quests.showToast('Выйдите на улицу, чтобы вызвать машину', 2.6);
+      return;
+    }
+    if (!this.physics.isWalking) {
+      this.quests.showToast('Вы уже находитесь в машине', 2.4);
+      return;
+    }
+    if (this.vehicleSummon?.active) {
+      this.quests.showToast('Автодом уже подлетает к вам!', 2.0);
+      return;
+    }
+
+    const wx = this.physics.walkerPos.x;
+    const wz = this.physics.walkerPos.z;
+    const floorY = this.physics.activeFloorY;
+    const wh = this.physics.walkerHeading;
+    // Pick a clean landing spot ~6.2m ahead/to the side of the player
+    const candX = wx - Math.sin(wh + 0.55) * 6.2;
+    const candZ = wz - Math.cos(wh + 0.55) * 6.2;
+    this.world.fillBuildingsNear(candX, candZ, 36, _summonObstacles);
+    const safe =
+      floorY > 5
+        ? { x: candX, z: candZ }
+        : getSafeSpawnCoords(candX, candZ, _summonObstacles);
+    if (this.physics.walkClampRect) {
+      const r = this.physics.walkClampRect;
+      safe.x = THREE.MathUtils.clamp(safe.x, r.x - r.halfW + 1.5, r.x + r.halfW - 1.5);
+      safe.z = THREE.MathUtils.clamp(safe.z, r.z - r.halfD + 1.5, r.z + r.halfD - 1.5);
+    }
+
+    const water = this.world.fillWaterInfoAt(safe.x, safe.z, this._probeWater);
+    const onBridge = this.world.isOverRiverBridge(safe.x, safe.z);
+    const toWater = Boolean(water.inWater && !onBridge && floorY <= 2);
+    const targetY = toWater ? WATER_SURFACE_Y + 0.48 : water.isBeach && floorY <= 2 ? water.bedY : floorY;
+
+    _summonStartPos.copy(this.physics.position);
+    _summonTargetPos.set(safe.x, targetY, safe.z);
+    const dist = _summonStartPos.distanceTo(_summonTargetPos);
+    if (dist < 4.0) {
+      this.quests.showToast('Автодом уже припаркован рядом с вами', 2.2);
+      return;
+    }
+
+    const targetHeading = wh + Math.PI * 0.5;
+    this.physics.forwardSpeed = 0;
+    this.physics.verticalSpeed = 0;
+    this.physics.flightState = 'flight';
+    this.physics.targetFlightAltitude = Math.max(targetY + 3, _summonStartPos.y + 4);
+    this.vehicleSummon = {
+      active: true,
+      startHeading: this.physics.heading,
+      targetHeading,
+      progress: 0,
+      duration: THREE.MathUtils.clamp(1.6 + dist / 46, 1.8, 4.2),
+      floorY,
+      toWater,
+      arcHeight: Math.min(28, 6 + dist * 0.14),
+    };
+    this.audio.playBoostWhoosh();
+    this.quests.showToast('Автодом «Горизонт» летит к вашей позиции!', 3.0);
   }
 
   private getLookingAtDoorSide(): 'left' | 'right' | null {
@@ -1666,6 +1775,71 @@ export class CoruscantEngine {
     return true;
   }
 
+  public interactNearbyCitySpot(): boolean {
+    if (
+      this.citySpotActionCooldown > 0 ||
+      this.interiorMode !== 'none' ||
+      this.physics.flightState === 'space' ||
+      this.physics.flightState === 'orbit' ||
+      this.physics.position.y >= 8
+    ) {
+      return false;
+    }
+    const refPos = this.physics.isWalking ? this.physics.walkerPos : this.physics.position;
+    const hit = this.world.getNearestCitySpot(refPos.x, refPos.z);
+    const speedKmh = Math.abs(this.physics.forwardSpeed) * 3.6;
+    if (!hit || hit.distance > 16 || (!this.physics.isWalking && speedKmh >= 18)) {
+      return false;
+    }
+    this.citySpotActionCooldown = 1.8;
+    const { spot } = hit;
+    const playerStats = computeRpgStats(this.playerEquipped, this.companionEquipped);
+    if (spot.kind === 'city_kiosk') {
+      const cost = this.quests.credits >= 15 ? 15 : 0;
+      this.quests.credits -= cost;
+      this.rpgHp = Math.min(playerStats.maxHp, this.rpgHp + 40);
+      this.physics.triggerBoost();
+      this.audio.playChime('coffee');
+      this.quests.showToast(
+        cost > 0
+          ? `${spot.name}: взяли горячий кофе и снэк (+40 HP, бодрость · -15 ✦)`
+          : `${spot.name}: угостили тёплым кофе бесплатно (+40 HP, бодрость)!`,
+        3.4,
+      );
+      if (this.hasCompanion) {
+        this.quests.setCompanionNote('«Какой ароматный кофе из уличного киоска! То что нужно для прогулки».', 4.4);
+      }
+    } else if (spot.kind === 'conspiracy_terminal') {
+      const dossiers = [
+        'Файл #042: Земля плоская — океаны удерживает гигантский ледяной барьер за краем карты!',
+        'Файл #108: Луна — проекция старого орбитального модуля, включаемая по вечерам.',
+        'Файл #219: Все голуби в парках подзаряжаются ночью на проводах — это дроны наблюдения!',
+        'Файл #304: Официальные карты скрывают секретный материк за туманом горизонта.',
+        'Файл #404: Не верь официалам — погоду в мегаполисе переключает пульт в башне Сектора 7!',
+      ];
+      const msg = dossiers[Math.floor(Math.random() * dossiers.length)];
+      this.quests.credits += 15;
+      this.audio.playHealChime();
+      this.quests.showToast(`Секретный архив: ${msg} (+15 ✦)`, 5.0);
+      if (this.hasCompanion) {
+        this.quests.setCompanionNote('«Ого, вот это теории заговора в уличном терминале… Весело тут у них!»', 4.8);
+      }
+    } else {
+      const rumors = [
+        '«Тсс! Слыхал? Птицы на набережной — сплошные камеры, не смотри им в глаза!»',
+        '«Не верь официалам! Вчера сам видел, как облака в небе вручную подкрутили».',
+        '«Люблю этот город: то световые мечи находят, то кофейня работает круглосуточно!»',
+        '«Если устанешь от суеты — езжай на пляж, там всегда лето и ни одной машины!»',
+      ];
+      const line = rumors[Math.floor(Math.random() * rumors.length)];
+      this.quests.credits += 10;
+      this.audio.playChime('fridge');
+      this.quests.showToast(`${spot.name}: ${line} (+10 ✦)`, 4.6);
+    }
+    this.saveGame(false);
+    return true;
+  }
+
   public saveGame(manual = true): boolean {
     const cfg = getPlanetConfig(this.physics.activePlanetId);
     const pState = this.physics.exportSaveState();
@@ -1718,6 +1892,7 @@ export class CoruscantEngine {
       cabinHeadlightsOn: this.cabinHeadlightsOn,
       cabinSeatsReclined: this.cabinSeatsReclined,
       cabinMonitorOpen: this.cabinMonitorOpen,
+      cabinWipersOn: this.cabinWipersOn,
       engineRunning: this.engineRunning,
       rvLightsOn: this.rvLightsOn,
       rvTvOn: this.rvTvOn,
@@ -1819,6 +1994,9 @@ export class CoruscantEngine {
     this.prevTurnBlinkLit = false;
     this.cabinSeatsReclined = false;
     this.cabinMonitorOpen = false;
+    this.cabinWipersOn = false;
+    this.cameraZoom = 1.0;
+    this.vehicleSummon = null;
     this.engineRunning = true;
     this.leftWindowOpen = false;
     this.rightWindowOpen = false;
@@ -1902,6 +2080,8 @@ export class CoruscantEngine {
     this.prevTurnBlinkLit = false;
     this.cabinSeatsReclined = Boolean(save.cabinSeatsReclined);
     this.cabinMonitorOpen = Boolean(save.cabinMonitorOpen);
+    this.cabinWipersOn = Boolean(save.cabinWipersOn);
+    this.vehicleSummon = null;
     this.engineRunning = save.engineRunning ?? true;
     this.rvLightsOn = save.rvLightsOn ?? true;
     this.rvTvOn = Boolean(save.rvTvOn);
@@ -2422,8 +2602,9 @@ export class CoruscantEngine {
     }
     const pId = this.physics.activePlanetId;
     if (!this.planetMonsterCoord || this.planetMonsterCoord.planetId !== pId) {
-      const mx = Math.round(this.physics.position.x / 320) * 320 + 225;
+      let mx = Math.round(this.physics.position.x / 320) * 320 + 225;
       const mz = Math.round(this.physics.position.z / 320) * 320 - 215;
+      if (mx >= 440 && mx <= 900 && Math.abs(mz) <= 530) mx = 345;
       const key = `monster_${pId}_${Date.now()}`;
       this.planetMonsterCoord = { planetId: pId, key, x: mx, z: mz };
       this.rpgCombat.ensurePlanetMonsterAt(key, mx, mz);
@@ -2813,8 +2994,9 @@ export class CoruscantEngine {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.lookPointerId !== e.pointerId) return;
-    const dx = e.clientX - this.lastPointerX;
-    const dy = e.clientY - this.lastPointerY;
+    const zoomScale = 1 / Math.sqrt(Math.max(1, this.cameraZoom));
+    const dx = (e.clientX - this.lastPointerX) * zoomScale;
+    const dy = (e.clientY - this.lastPointerY) * zoomScale;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
 
@@ -3053,7 +3235,10 @@ export class CoruscantEngine {
       this.activeWeather = 'clear';
       this.weatherBlend = 1;
       this.world.setSeason('summer');
-      this.quests.showToast('Пляжный курорт · Всегда солнечно и лето', 3.0);
+      this.policeDispatchTimer = 0;
+      this.walkStreakSec = 0;
+      this.rpgCombat.clearAllEncounters(true);
+      this.quests.showToast('Пляжный курорт · Всегда лето, без трафика и боёв', 3.2);
     } else if (!atBeachNow && this.inBeachMicroclimate) {
       this.inBeachMicroclimate = false;
       const restoredSeason: SeasonId =
@@ -3116,12 +3301,30 @@ export class CoruscantEngine {
       }
     }
 
-    if (isWalking && !insideInterior && !this.isInRvCabin && !inSpaceView) {
+    const walkWaterNow =
+      isWalking && !insideInterior && !this.isInRvCabin && !inSpaceView
+        ? this.world.fillWaterInfoAt(this.physics.walkerPos.x, this.physics.walkerPos.z, this._probeWater).inWater
+        : false;
+    const inWaterNow =
+      !insideInterior &&
+      !this.isInRvCabin &&
+      !inSpaceView &&
+      (this.physics.isSwimming || this.physics.isUnderwater || this.physics.isOverWater || walkWaterNow);
+
+    if (
+      isWalking &&
+      !insideInterior &&
+      !this.isInRvCabin &&
+      !inSpaceView &&
+      !this.inBeachMicroclimate &&
+      !inWaterNow
+    ) {
       this.walkStreakSec += delta;
     } else {
       this.walkStreakSec = 0;
     }
 
+    if (this.citySpotActionCooldown > 0) this.citySpotActionCooldown = Math.max(0, this.citySpotActionCooldown - delta);
     if (this.gopnikCooldown > 0) this.gopnikCooldown = Math.max(0, this.gopnikCooldown - delta);
     if (this.healCooldown > 0) this.healCooldown = Math.max(0, this.healCooldown - delta);
     if (this.policeCooldown > 0) this.policeCooldown = Math.max(0, this.policeCooldown - delta);
@@ -3163,8 +3366,8 @@ export class CoruscantEngine {
         : (inSpaceView ? this.physics.spacePos : this.physics.position);
 
     if (this.policeDispatchTimer > 0) {
-      if (inSpaceView || insideInterior) {
-        if (inSpaceView) this.policeDispatchTimer = 0;
+      if (inSpaceView || insideInterior || this.inBeachMicroclimate) {
+        if (inSpaceView || this.inBeachMicroclimate) this.policeDispatchTimer = 0;
       } else {
         this.policeDispatchTimer = Math.max(0, this.policeDispatchTimer - delta);
         if (this.policeDispatchTimer === 0) {
@@ -3180,6 +3383,8 @@ export class CoruscantEngine {
       this.gopnikCooldown <= 0 &&
       this.rpgCombat.getGopniksActiveCount() === 0 &&
       !this.rpgCombat.policeWanted &&
+      !this.inBeachMicroclimate &&
+      !inWaterNow &&
       isWalking &&
       !insideInterior &&
       !this.isInRvCabin &&
@@ -3214,18 +3419,20 @@ export class CoruscantEngine {
     if (
       activeQKind === 'bounty_hunt' &&
       !inSpaceView &&
+      !this.inBeachMicroclimate &&
       guidanceForTick &&
       guidanceForTick.targetPlanet === this.physics.activePlanetId
     ) {
-      const rawBx = guidanceForTick.targetX ?? activePos.x + 190;
+      let rawBx = guidanceForTick.targetX ?? activePos.x + 190;
       const rawBz = guidanceForTick.targetZ ?? activePos.z - 170;
+      if (rawBx >= 440 && rawBx <= 900 && Math.abs(rawBz) <= 530) rawBx = 345;
       const safeB = getSafeSpawnCoords(rawBx, rawBz, walkObstaclesForSpawn);
       this.rpgCombat.ensureBountyBossAt(
         guidanceForTick.questId,
         safeB.x,
         safeB.z,
       );
-    } else {
+    } else if (activeQKind !== 'bounty_hunt' || inSpaceView) {
       this.rpgCombat.clearBountyBoss();
     }
 
@@ -3243,15 +3450,16 @@ export class CoruscantEngine {
     ) {
       this.rpgCombat.clearPlanetMonster();
       this.planetMonsterCoord = null;
-    } else if (!insideInterior && !inSpaceView) {
+    } else if (!insideInterior && !inSpaceView && !this.inBeachMicroclimate) {
       if (
         activeQKind === 'monster_hunt' &&
         guidanceForTick &&
         guidanceForTick.targetPlanet === this.physics.activePlanetId
       ) {
         if (!this.planetMonsterCoord) {
-          const rawMx = guidanceForTick.targetX ?? Math.round(activePos.x / 320) * 320 + 225;
+          let rawMx = guidanceForTick.targetX ?? Math.round(activePos.x / 320) * 320 + 225;
           const rawMz = guidanceForTick.targetZ ?? Math.round(activePos.z / 320) * 320 - 215;
+          if (rawMx >= 440 && rawMx <= 900 && Math.abs(rawMz) <= 530) rawMx = 345;
           const safeM = getSafeSpawnCoords(rawMx, rawMz, walkObstaclesForSpawn);
           this.planetMonsterCoord = {
             planetId: this.physics.activePlanetId,
@@ -3265,8 +3473,9 @@ export class CoruscantEngine {
         this.planetMonsterCooldown -= delta;
         if (this.planetMonsterCooldown <= 0) {
           this.planetMonsterCooldown = this.gameplaySettings.bossSpawnIntervalMin * 60;
-          const rawMx = Math.round(activePos.x / 320) * 320 + 225;
+          let rawMx = Math.round(activePos.x / 320) * 320 + 225;
           const rawMz = Math.round(activePos.z / 320) * 320 - 215;
+          if (rawMx >= 440 && rawMx <= 900 && Math.abs(rawMz) <= 530) rawMx = 345;
           const safeM = getSafeSpawnCoords(rawMx, rawMz, walkObstaclesForSpawn);
           const key = `monster_${this.physics.activePlanetId}_${Math.round(elapsed)}`;
           this.planetMonsterCoord = {
@@ -3283,7 +3492,13 @@ export class CoruscantEngine {
       }
       if (this.planetMonsterCoord && this.rpgCombat.isPlanetMonsterAlive()) {
         const mHp = this.rpgCombat.getPlanetMonsterHp();
-        this.quests.updateMonsterProgress(mHp.hp, mHp.maxHp);
+        this.quests.ensureMonsterHuntInPool(
+          this.physics.activePlanetId,
+          this.planetMonsterCoord.x,
+          this.planetMonsterCoord.z,
+          mHp.hp,
+          mHp.maxHp,
+        );
       }
     }
 
@@ -3442,6 +3657,8 @@ export class CoruscantEngine {
         },
       },
       this.gameplaySettings.lootAutoCollect,
+      this.inBeachMicroclimate,
+      inWaterNow,
     );
 
     const stickSens = this.gameplaySettings.lookStickSensitivity || 1.0;
@@ -3702,6 +3919,42 @@ export class CoruscantEngine {
       }
     }
 
+    if (this.vehicleSummon?.active) {
+      if (!isWalking || insideInterior || inSpaceView) {
+        this.vehicleSummon = null;
+      } else {
+        const s = this.vehicleSummon;
+        s.progress = Math.min(1, s.progress + delta / s.duration);
+        const t = s.progress;
+        const smooth = t * t * (3 - 2 * t);
+        this.physics.position.x = THREE.MathUtils.lerp(_summonStartPos.x, _summonTargetPos.x, smooth);
+        this.physics.position.z = THREE.MathUtils.lerp(_summonStartPos.z, _summonTargetPos.z, smooth);
+        const baseY = THREE.MathUtils.lerp(_summonStartPos.y, _summonTargetPos.y, smooth);
+        const arc = Math.sin(t * Math.PI) * s.arcHeight;
+        this.physics.position.y = baseY + arc;
+        let hDiff = ((s.targetHeading - s.startHeading + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (hDiff < -Math.PI) hDiff += Math.PI * 2;
+        this.physics.heading = s.startHeading + hDiff * smooth;
+        this.physics.pitch = Math.cos(t * Math.PI) * 0.14 * Math.min(1, s.arcHeight * 0.08);
+        this.physics.roll = Math.sin(t * Math.PI * 2) * 0.08;
+        this.physics.flightState = t < 0.96 ? 'flight' : (s.floorY > 5 || s.toWater ? 'flight' : 'road');
+        this.physics.targetFlightAltitude = _summonTargetPos.y;
+        this.physics.forwardSpeed = 0;
+
+        if (s.progress >= 1) {
+          this.physics.position.copy(_summonTargetPos);
+          this.physics.pitch = 0;
+          this.physics.roll = 0;
+          this.physics.verticalSpeed = 0;
+          this.physics.suspensionHeave = -0.06;
+          this.physics.flightState = s.floorY > 5 || s.toWater ? 'flight' : 'road';
+          this.vehicleSummon = null;
+          this.audio.playDoorLatch(false);
+          this.quests.showToast('Автодом прибыл и припаркован рядом!', 2.6);
+        }
+      }
+    }
+
     const refPos = inSpaceView ? this.physics.spacePos : this.physics.position;
 
     // Hide exterior car when inside café or hotel room (both sit at world origin)
@@ -3868,6 +4121,7 @@ export class CoruscantEngine {
       !insideInterior &&
       !this.isInRvCabin &&
       !inSpaceView &&
+      !this.inBeachMicroclimate &&
       !this.physics.isSwimming
     ) {
       const threat = this.rpgCombat.getNearestHostileThreat(
@@ -3937,16 +4191,17 @@ export class CoruscantEngine {
     );
 
     const speedKmh = insideInterior ? 0 : Math.abs(this.physics.forwardSpeed) * 3.6;
-    const targetFov = isWalking
+    const baseFov = isWalking
       ? 68
       : inSpaceView
         ? 68 + THREE.MathUtils.clamp(speedKmh / 900, 0, 1) * 14
         : 63 + THREE.MathUtils.clamp(speedKmh / 280, 0, 1) * 12;
+    const targetFov = THREE.MathUtils.clamp(baseFov / THREE.MathUtils.clamp(this.cameraZoom, 1.0, 4.5), 14, 90);
     const targetFar = inSpaceView || this.physics.spaceFactor > 0.05 ? 8000 : 2800;
     const fovDiff = Math.abs(this.camera.fov - targetFov);
     const farDiff = Math.abs(this.camera.far - targetFar);
     if (fovDiff > 0.05 || farDiff > 10) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4, delta);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, this.cameraZoom > 1.02 ? 12 : 4, delta);
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
     }
@@ -4321,6 +4576,14 @@ export class CoruscantEngine {
                     { id: 'ok', label: 'Всё в норме, спасибо!', reply: '«Тогда счастливого полёта, кэп!»' },
                   ],
             },
+            {
+              npcName: 'Уфолог Денис',
+              prompt: '«Тсс! Не верь официалам — видел, что пишут на билбордах? Земля плоская, а голуби в парке заряжаются на проводах!»',
+              options: [
+                { id: 'truth', label: 'А мы уже взлетали на орбиту!', reply: '«Воот! Наверняка сам видел край купола и секретную стену льда!»' },
+                { id: 'laugh', label: 'Смелая теория, удачи!', reply: '«Запиши мой сигнал, потом сам убедишься!»' },
+              ],
+            },
           ];
           const picked = prompts[Math.floor(Math.random() * prompts.length)];
           this.roadsideChat = { ...picked, repliedText: null };
@@ -4440,6 +4703,7 @@ export class CoruscantEngine {
           turnSignalRightLit,
           cabinSeatsReclined: this.cabinSeatsReclined,
           cabinMonitorOpen: this.cabinMonitorOpen,
+          cabinWipersOn: this.cabinWipersOn,
           leftWindowOpen: this.leftWindowOpen,
           rightWindowOpen: this.rightWindowOpen,
           rvLightsOn: this.rvLightsOn,
@@ -4568,6 +4832,15 @@ export class CoruscantEngine {
       const nearbySerbosName =
         nearestSerbos && nearestSerbos.distance <= 34 && (isWalking || speedKmh < 34)
           ? nearestSerbos.name
+          : null;
+
+      const nearestCity =
+        !insideInterior && !inSpaceView && this.physics.position.y < 8
+          ? this.world.getNearestCitySpot(activePos.x, activePos.z)
+          : null;
+      const nearbyCitySpot: CitySpotInfo | null =
+        nearestCity && nearestCity.distance <= 16 && (isWalking || speedKmh < 18)
+          ? nearestCity.spot
           : null;
 
       const lookingAtDoorSide = this.getLookingAtDoorSide();
@@ -4789,6 +5062,7 @@ export class CoruscantEngine {
         nearbyObservatoryName,
         nearbySerbosName,
         nearbySpecialSpot,
+        nearbyCitySpot,
         nearbyRooftopClubName,
         isOnRooftopClub,
         canHoverExitOnRooftop,
@@ -4836,6 +5110,7 @@ export class CoruscantEngine {
         turnSignalRight: turnSignalRightLit,
         cabinSeatsReclined: this.cabinSeatsReclined,
         cabinMonitorOpen: this.cabinMonitorOpen,
+        cabinWipersOn: this.cabinWipersOn,
         cabinAudioOn: this.audio.isEnabled(),
         engineRunning: this.engineRunning,
         audioSettings: this.audioSettings,
@@ -4867,16 +5142,19 @@ export class CoruscantEngine {
           policeOfficersAlive: this.rpgCombat.getPoliceAliveCount(),
           policeEscapeProgress: this.rpgCombat.getPoliceEscapeProgress(),
           policeDispatchSec: Math.ceil(this.policeDispatchTimer),
-          bountyBossActive: this.rpgCombat.isBountyBossAlive(),
+          bountyBossActive: !this.inBeachMicroclimate && this.rpgCombat.isBountyBossAlive(),
           bountyBossHp: this.rpgCombat.getBountyBossHp().hp,
           bountyBossMaxHp: this.rpgCombat.getBountyBossHp().maxHp,
-          planetMonsterActive: this.rpgCombat.isPlanetMonsterAlive(),
+          planetMonsterActive: !this.inBeachMicroclimate && this.rpgCombat.isPlanetMonsterAlive(),
           planetMonsterHp: this.rpgCombat.getPlanetMonsterHp().hp,
           planetMonsterMaxHp: this.rpgCombat.getPlanetMonsterHp().maxHp,
-          planetMonsterAlert: this.rpgCombat.isPlanetMonsterAlive()
-            ? '⚠️ На планете замечен гигантский монстр!'
-            : null,
-          activeThreatLabel: this.rpgCombat.getActiveThreatLabel(),
+          planetMonsterAlert:
+            !this.inBeachMicroclimate && this.rpgCombat.isPlanetMonsterAlive()
+              ? '⚠️ На планете замечен гигантский монстр!'
+              : null,
+          activeThreatLabel: this.inBeachMicroclimate
+            ? null
+            : this.rpgCombat.getActiveThreatLabel(),
           nearbySaberName: this.rpgCombat.getNearbySaberName(),
         },
       });

@@ -121,6 +121,7 @@ export interface GameSaveData {
   cabinHeadlightsOn?: boolean;
   cabinSeatsReclined?: boolean;
   cabinMonitorOpen?: boolean;
+  cabinWipersOn?: boolean;
   engineRunning?: boolean;
   rvLightsOn?: boolean;
   rvTvOn?: boolean;
