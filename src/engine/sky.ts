@@ -519,7 +519,7 @@ export class SkyAtmosphere {
 
       this.sunLight.color.copy(_sunColor);
       const baseSunIntensity =
-        this.nightFactor > 0.7 ? 0.56 : THREE.MathUtils.lerp(1.9, 0.72, this.nightFactor);
+        this.nightFactor > 0.7 ? 0.36 : THREE.MathUtils.lerp(1.9, 0.45, this.nightFactor);
       this.sunLight.intensity = baseSunIntensity * (1 - overcast * 0.55) + this.lightningFlash * 1.45;
     }
 
@@ -530,10 +530,10 @@ export class SkyAtmosphere {
       .lerp(_planetHorizonTint, pTint.tintStrength * 0.35);
     this.hemiLight.groundColor.copy(k0.p.hemiGround).lerp(k1.p.hemiGround, alpha);
     this.hemiLight.intensity =
-      (THREE.MathUtils.lerp(0.66, 0.34, this.nightFactor) +
+      (THREE.MathUtils.lerp(0.66, 0.24, this.nightFactor) +
         dayAmount * 0.06 +
         this.lightningFlash * 0.4) *
-      (1 - spaceFactor * 0.45);
+      (1 - spaceFactor * 0.92);
 
     const baseFog =
       weather === 'clear'

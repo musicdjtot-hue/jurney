@@ -326,6 +326,9 @@ export interface CockpitCabinOptions {
   rvFridgeOpen?: boolean;
   rvSunroofOpen?: boolean;
   isInRvCabin?: boolean;
+  rvCustomizing?: boolean;
+  insideVehicle?: boolean;
+  nightFactor?: number;
   rvPassengerActive?: boolean;
   customGlowHex?: string | null;
 }
@@ -450,6 +453,7 @@ export class CockpitRig {
   private rvTvGlow = 0;
   private rvFridgeGlow = 0;
   private rvCeilingLampMat!: THREE.MeshStandardMaterial;
+  private rvFridgeGlowMat!: THREE.MeshStandardMaterial;
   private rvTvScreenMesh!: THREE.Mesh;
   private rvCoffeeCupsGroup = new THREE.Group();
   private rvCoffeeLedMat!: THREE.MeshStandardMaterial;
@@ -460,6 +464,7 @@ export class CockpitRig {
   private rvFridgeDoorPivot = new THREE.Group();
   private rvSunroofShutter!: THREE.Mesh;
   private rvPassengerGroup = new THREE.Group();
+  private rvExtLightUniform = { value: 1.0 };
 
   private vehicleModel: VehicleTypeId = 'coupe';
   private disposables: { dispose: () => void }[] = [];
@@ -1689,6 +1694,61 @@ export class CockpitRig {
       monitorScreenGeo,
       monitorScreenMat,
     );
+    this.initInteriorLightAttenuation();
+  }
+
+  private initInteriorLightAttenuation(): void {
+    const excluded = new Set<THREE.Material>([
+      this.hullPaintMat,
+      this.wheelRimMat,
+      this.wheelTireMat,
+      this.headlightMat,
+      this.browLightMat,
+      this.leftBlinkerMat,
+      this.rightBlinkerMat,
+      this.cabinGlassMat,
+      this.rvGlassMat,
+      this.rvFridgeGlowMat,
+      this.rvCoffeeLedMat,
+      this.rvToiletFlushMat,
+      ...this.accentMaterials,
+    ]);
+    const visited = new Set<THREE.Material>();
+    const uniformRef = this.rvExtLightUniform;
+
+    const patchMaterial = (mat: THREE.Material): void => {
+      if (visited.has(mat) || excluded.has(mat)) return;
+      visited.add(mat);
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+      mat.customProgramCacheKey = () => 'rv-interior-ext-atten';
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uRvExtLight = uniformRef;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform float uRvExtLight;')
+          .replace(
+            '#include <lights_fragment_begin>',
+            THREE.ShaderChunk.lights_fragment_begin.replace(
+              'getDirectionalLightInfo( directionalLight, directLight );',
+              'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= uRvExtLight;',
+            ),
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            '#if defined( RE_IndirectDiffuse )\n\tirradiance *= uRvExtLight;\n\tiblIrradiance *= uRvExtLight;\n#endif\n#if defined( RE_IndirectSpecular )\n\tradiance *= uRvExtLight;\n\tclearcoatRadiance *= uRvExtLight;\n#endif\n#include <lights_fragment_end>',
+          );
+      };
+      mat.needsUpdate = true;
+    };
+
+    this.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (Array.isArray(obj.material)) {
+          for (const m of obj.material) patchMaterial(m);
+        } else if (obj.material) {
+          patchMaterial(obj.material);
+        }
+      }
+    });
   }
 
   private buildRvMiniHomeInterior(
@@ -1821,9 +1881,10 @@ export class CockpitRig {
     const fridgeCoolGlowMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.85,
+      emissiveIntensity: 0.02,
       roughness: 0.25,
     });
+    this.rvFridgeGlowMat = fridgeCoolGlowMat;
     const fridgeRecessGeo = new THREE.PlaneGeometry(0.32, 0.62);
     fridgeRecessGeo.rotateY(Math.PI / 2);
     const fridgeRecess = new THREE.Mesh(fridgeRecessGeo, fridgeCoolGlowMat);
@@ -2013,7 +2074,7 @@ export class CockpitRig {
       panel.position.set(0, 2.015, lz);
       this.group.add(panel);
     }
-    this.rvCabinLight = new THREE.PointLight(0xfff4d6, 0, 6.2, 1.4);
+    this.rvCabinLight = new THREE.PointLight(0xfff4d6, 0, 7.6, 1.15);
     this.rvCabinLight.position.set(0, 1.88, 2.55);
     this.group.add(this.rvCabinLight);
 
@@ -2256,6 +2317,58 @@ export class CockpitRig {
     const rvWindowTinted = Boolean(cabinOpts?.rvWindowTinted);
     const rvFridgeOpen = Boolean(cabinOpts?.rvFridgeOpen);
     const rvSunroofOpen = Boolean(cabinOpts?.rvSunroofOpen);
+    const isInRv = Boolean(cabinOpts?.isInRvCabin);
+    const rvCustomizing = Boolean(cabinOpts?.rvCustomizing);
+    const insideVehicle = Boolean(cabinOpts?.insideVehicle);
+    const nightFactor = THREE.MathUtils.clamp(cabinOpts?.nightFactor ?? 0, 0, 1);
+
+    const weatherOvercast =
+      weather === 'clear'
+        ? 0
+        : weather === 'cloudy'
+          ? 0.22
+          : weather === 'snow'
+            ? 0.18
+            : 0.36;
+    let targetExtLight = 1.0;
+    if (insideVehicle && !rvCustomizing) {
+      if (isInRv) {
+        const openDay = (rvSunroofOpen ? 0.78 : 0.48) * (1 - weatherOvercast);
+        const openNight = rvSunroofOpen ? 0.105 : 0.075;
+        const planetOpen = THREE.MathUtils.lerp(openDay, openNight, nightFactor);
+        const spaceOpen = rvSunroofOpen ? 0.038 : 0.024;
+        const untinted = THREE.MathUtils.lerp(planetOpen, spaceOpen, spaceFactor);
+        if (rvWindowTinted) {
+          const roofLeak = rvSunroofOpen
+            ? THREE.MathUtils.lerp(0.26 * (1 - nightFactor * 0.72), 0.015, spaceFactor)
+            : 0;
+          targetExtLight = Math.max(0.018, untinted * 0.04 + roofLeak);
+        } else {
+          targetExtLight = untinted;
+        }
+      } else {
+        const openDay = Math.min(
+          1.0,
+          (0.86 + (leftWinOpen || rightWinOpen ? 0.14 : 0)) * (1 - weatherOvercast * 0.7),
+        );
+        const openNight = 0.15 + (leftWinOpen || rightWinOpen ? 0.04 : 0);
+        const planetOpen = THREE.MathUtils.lerp(openDay, openNight, nightFactor);
+        const spaceOpen = 0.09;
+        const untinted = THREE.MathUtils.lerp(planetOpen, spaceOpen, spaceFactor);
+        if (tintDark) {
+          const doorLeak = (leftWinOpen ? 0.28 : 0) + (rightWinOpen ? 0.28 : 0);
+          targetExtLight = Math.min(untinted, Math.max(0.02, untinted * (0.04 + doorLeak)));
+        } else {
+          targetExtLight = untinted;
+        }
+      }
+    }
+    this.rvExtLightUniform.value = THREE.MathUtils.damp(
+      this.rvExtLightUniform.value,
+      targetExtLight,
+      6.5,
+      delta,
+    );
 
     const targetWheelAngle = steerInput * 0.72;
     this.steeringWheelGroup.rotation.z = THREE.MathUtils.damp(
@@ -2341,13 +2454,13 @@ export class CockpitRig {
     // RV Mini-Home Fixtures animation (0 light when lights, TV, and fridge are all off!)
     this.rvCeilingGlow = THREE.MathUtils.damp(
       this.rvCeilingGlow,
-      rvLightsOn ? 2.4 : 0.0,
+      rvLightsOn ? 2.85 : 0.0,
       6.5,
       delta,
     );
     this.rvCeilingLampMat.emissiveIntensity = THREE.MathUtils.damp(
       this.rvCeilingLampMat.emissiveIntensity,
-      rvLightsOn ? 1.55 : 0.02,
+      rvLightsOn ? 1.68 : 0.01,
       6.5,
       delta,
     );
@@ -2355,6 +2468,12 @@ export class CockpitRig {
     this.rvTvScreenMesh.visible = rvTvOn;
     this.rvTvGlow = THREE.MathUtils.damp(this.rvTvGlow, rvTvOn ? 1.0 : 0, 6, delta);
     this.rvFridgeGlow = THREE.MathUtils.damp(this.rvFridgeGlow, rvFridgeOpen ? 0.45 : 0, 6.5, delta);
+    this.rvFridgeGlowMat.emissiveIntensity = THREE.MathUtils.damp(
+      this.rvFridgeGlowMat.emissiveIntensity,
+      rvFridgeOpen ? 1.15 : 0.02,
+      7.0,
+      delta,
+    );
     const rvTotalGlow = this.rvCeilingGlow + this.rvTvGlow * 0.85 + this.rvFridgeGlow;
     this.rvCabinLight.intensity = rvTotalGlow;
     this.rvCabinLight.color.copy(_rvWarmTint);
@@ -2368,7 +2487,7 @@ export class CockpitRig {
     this.rvPassengerGroup.visible = Boolean(cabinOpts?.rvPassengerActive);
 
     this.rvCoffeeCupsGroup.visible = rvCoffeeBrewed;
-    this.rvCoffeeLedMat.emissiveIntensity = rvCoffeeBrewed ? 1.65 : 0.3;
+    this.rvCoffeeLedMat.emissiveIntensity = rvCoffeeBrewed ? 1.65 : 0.08;
     if (rvCoffeeBrewed) {
       for (let i = 0; i < this.rvSteamDots.length; i++) {
         const dot = this.rvSteamDots[i];
@@ -2391,7 +2510,7 @@ export class CockpitRig {
       this.toiletFlushTimer = Math.max(0, this.toiletFlushTimer - delta);
       this.rvToiletFlushMat.emissiveIntensity = 1.8;
     } else {
-      this.rvToiletFlushMat.emissiveIntensity = 0.32;
+      this.rvToiletFlushMat.emissiveIntensity = 0.08;
     }
 
     this.rvFridgeDoorPivot.rotation.y = THREE.MathUtils.damp(
@@ -2460,17 +2579,23 @@ export class CockpitRig {
       mat.emissive.copy(this.currentAccent);
       mat.emissiveIntensity = glowScale;
     }
-    const isInRv = Boolean(cabinOpts?.isInRvCabin);
     const darkInteriorMode =
-      (!isInRv && tintDark && !roofLightOn && !monitorOpen) ||
-      (isInRv && rvWindowTinted && !rvLightsOn && !rvTvOn && !rvFridgeOpen);
-    const interiorGlowScale = darkInteriorMode ? 0.14 : boostActive ? 0.95 : 0.62;
+      (!isInRv && !roofLightOn && !monitorOpen && (tintDark || spaceFactor > 0.4 || nightFactor > 0.45)) ||
+      (isInRv && !rvLightsOn && !rvTvOn && !rvFridgeOpen && (rvWindowTinted || spaceFactor > 0.4 || nightFactor > 0.45));
+    const interiorGlowScale = darkInteriorMode ? 0.1 : boostActive ? 0.95 : 0.62;
     for (const mat of this.interiorAccentMaterials) {
       mat.color.copy(this.currentAccent);
       mat.emissive.copy(this.currentAccent);
       mat.emissiveIntensity = interiorGlowScale;
     }
-    const baseCabinGlow = tintDark && !roofLightOn && !monitorOpen ? 0 : boostActive ? 0.85 : 0.42;
+    const baseCabinGlow =
+      (isInRv && !rvLightsOn) || (!isInRv && tintDark && !roofLightOn && !monitorOpen)
+        ? 0
+        : spaceFactor > 0.4 || nightFactor > 0.45
+          ? 0.04
+          : boostActive
+            ? 0.85
+            : 0.42;
     const totalFrontGlow = Math.max(baseCabinGlow, this.roofDomeGlow + this.movieScreenGlow * 0.65);
     this.frontCabinLight.color.copy(this.currentAccent);
     if (this.roofDomeGlow > 0.05) {

@@ -109,6 +109,7 @@ export interface GameSaveData {
   holdHands: boolean;
   timePreset: TimePreset;
   timeOfDay: number;
+  timeSpeed?: number;
   weatherSetting: WeatherSetting;
   activeWeather: WeatherMode;
   seasonSetting: SeasonSetting;

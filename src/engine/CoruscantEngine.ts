@@ -103,12 +103,12 @@ const _summonStartPos = new THREE.Vector3();
 const _summonTargetPos = new THREE.Vector3();
 const _summonObstacles: BuildingFootprint[] = [];
 
-const SEASON_CYCLE: SeasonId[] = ['spring', 'summer', 'autumn', 'winter'];
+const SEASON_CYCLE: SeasonId[] = ['winter', 'spring', 'summer', 'autumn'];
 const SEASON_LABELS: Record<SeasonId, string> = {
+  winter: 'Зима',
   spring: 'Весна',
   summer: 'Лето',
   autumn: 'Осень',
-  winter: 'Зима',
 };
 const EMPTY_LANDING_SITES: LandingSite[] = [];
 const RV_COMPANION_WAYPOINTS: {
@@ -271,6 +271,7 @@ export class CoruscantEngine {
   private hasCompanion = true;
   private timePreset: TimePreset = 'auto';
   private timeOfDay = 0.69;
+  private timeSpeed = 1;
   private weatherSetting: WeatherSetting = 'auto';
   private activeWeather: WeatherMode = 'clear';
   private weatherTimer = 0;
@@ -1873,6 +1874,7 @@ export class CoruscantEngine {
       holdHands: qState.holdHands,
       timePreset: this.timePreset,
       timeOfDay: this.timeOfDay,
+      timeSpeed: this.timeSpeed,
       weatherSetting: this.weatherSetting,
       activeWeather: this.activeWeather,
       seasonSetting: this.seasonSetting,
@@ -2005,6 +2007,7 @@ export class CoruscantEngine {
     this.serbosDialogTimer = 0;
     this.timePreset = 'auto';
     this.timeOfDay = 0.69;
+    this.timeSpeed = 1;
     this.weatherSetting = 'auto';
     this.activeWeather = 'clear';
     this.seasonSetting = 'auto';
@@ -2101,6 +2104,10 @@ export class CoruscantEngine {
     this.hasCompanion = save.hasCompanion ?? true;
     this.timePreset = save.timePreset ?? 'auto';
     this.timeOfDay = typeof save.timeOfDay === 'number' ? save.timeOfDay : 0.69;
+    this.timeSpeed =
+      typeof save.timeSpeed === 'number' && Number.isFinite(save.timeSpeed)
+        ? THREE.MathUtils.clamp(Math.round(save.timeSpeed), 1, 10)
+        : 1;
     this.weatherSetting = save.weatherSetting ?? 'auto';
     this.activeWeather = save.activeWeather ?? 'clear';
     this.seasonSetting = save.seasonSetting ?? 'auto';
@@ -2909,6 +2916,11 @@ export class CoruscantEngine {
     this.timeOfDay = ((val % 1) + 1) % 1;
   }
 
+  public setTimeSpeed(speed: number): void {
+    this.timeSpeed = THREE.MathUtils.clamp(Math.round(speed), 1, 10);
+    this.timePreset = 'auto';
+  }
+
   public setWeatherSetting(setting: WeatherSetting): void {
     this.weatherSetting = setting;
     if (setting !== 'auto') {
@@ -3183,7 +3195,7 @@ export class CoruscantEngine {
     const elapsed = this.clock.getElapsedTime();
 
     if (this.timePreset === 'auto') {
-      this.timeOfDay = (this.timeOfDay + delta / 140) % 1;
+      this.timeOfDay = (this.timeOfDay + (delta * this.timeSpeed) / 86400) % 1;
     }
 
     if (this.sleepAnimTimer > 0) {
@@ -4237,7 +4249,7 @@ export class CoruscantEngine {
     );
 
     let targetTintBlock = 0;
-    if (!insideInterior && !isWalking && !inSpaceView) {
+    if (!insideInterior && !isWalking) {
       if (!this.isInRvCabin && this.cabinTintDark) {
         const openLeak = (this.leftWindowOpen ? 0.34 : 0) + (this.rightWindowOpen ? 0.34 : 0);
         targetTintBlock = Math.max(0, 0.97 - openLeak);
@@ -4253,9 +4265,11 @@ export class CoruscantEngine {
       delta,
     );
     const extLightScale = 1 - this.currentTintAttenuation;
+    const atmoDayFactor = (1 - nightFactor * 0.72) * (1 - this.physics.spaceFactor * 0.9);
     this.sky.sunLight.intensity *= extLightScale;
     this.sky.hemiLight.intensity *= Math.max(0.03, extLightScale);
-    this.scene.environmentIntensity = this.baseEnvIntensity * Math.max(0.03, extLightScale);
+    this.scene.environmentIntensity =
+      this.baseEnvIntensity * atmoDayFactor * Math.max(0.03, extLightScale);
 
     const hangarHit =
       !insideInterior && !inSpaceView
@@ -4714,6 +4728,9 @@ export class CoruscantEngine {
           rvFridgeOpen: this.rvFridgeOpen,
           rvSunroofOpen: this.rvSunroofOpen,
           isInRvCabin: this.isInRvCabin,
+          rvCustomizing: this.rvCustomizing,
+          insideVehicle: !insideInterior && !isWalking && !this.rvCustomizing,
+          nightFactor,
           rvPassengerActive: Boolean(pQuest && pQuest.phase === 'in_rv'),
           customGlowHex: this.vehicleCustom.glowColor,
         },
@@ -5025,6 +5042,7 @@ export class CoruscantEngine {
         landingSites: projectedLandingSites,
         selectedLandingSiteId: this.physics.selectedLandingSiteId,
         timeOfDay: this.timeOfDay,
+        timeSpeed: this.timeSpeed,
         timeLabel: getTimeLabel(this.timeOfDay),
         activeWeather: this.activeWeather,
         season: this.activeSeason,

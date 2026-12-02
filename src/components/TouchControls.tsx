@@ -200,6 +200,7 @@ interface TouchControlsProps {
   timePreset: TimePreset;
   onSelectTimePreset: (preset: TimePreset) => void;
   onScrubTime: (value: number) => void;
+  onChangeTimeSpeed: (speed: number) => void;
   weatherSetting: WeatherSetting;
   onSelectWeather: (setting: WeatherSetting) => void;
   seasonSetting: SeasonSetting;
@@ -236,10 +237,10 @@ const WEATHER_OPTIONS: { id: WeatherSetting; label: string }[] = [
 
 const SEASON_OPTIONS: { id: SeasonSetting; label: string }[] = [
   { id: 'auto', label: 'Авто' },
+  { id: 'winter', label: 'Зима' },
   { id: 'spring', label: 'Весна' },
   { id: 'summer', label: 'Лето' },
   { id: 'autumn', label: 'Осень' },
-  { id: 'winter', label: 'Зима' },
 ];
 
 const WEATHER_LABELS: Record<WeatherMode, string> = {
@@ -414,6 +415,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   timePreset,
   onSelectTimePreset,
   onScrubTime,
+  onChangeTimeSpeed,
   weatherSetting,
   onSelectWeather,
   seasonSetting,
@@ -3278,6 +3280,43 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               value={snapshot.timeOfDay}
               onChange={(e) => onScrubTime(parseFloat(e.target.value))}
               aria-label="Ползунок времени суток"
+              className="horizon-slider w-full py-2"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-slate-400">Ход времени</span>
+              <span className="text-xs text-slate-200 tabular-nums">
+                {snapshot.timeSpeed <= 1
+                  ? '1× · Как в жизни'
+                  : `${snapshot.timeSpeed}× быстрее`}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-black/50 border border-white/10">
+              {([1, 2, 4, 6, 10] as const).map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => onChangeTimeSpeed(spd)}
+                  className={`min-h-[38px] rounded-lg text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    snapshot.timeSpeed === spd
+                      ? 'bg-amber-500/25 text-amber-100 border border-amber-400/40'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  {spd === 1 ? '1× Реал' : `${spd}×`}
+                </button>
+              ))}
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={snapshot.timeSpeed}
+              onChange={(e) => onChangeTimeSpeed(parseInt(e.target.value, 10))}
+              aria-label="Ползунок скорости хода времени"
               className="horizon-slider w-full py-2"
             />
           </div>

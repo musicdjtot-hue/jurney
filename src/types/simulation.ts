@@ -2,7 +2,7 @@ export type WeatherMode = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow';
 
 export type WeatherSetting = 'auto' | WeatherMode;
 
-export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
+export type SeasonId = 'winter' | 'spring' | 'summer' | 'autumn';
 
 export type SeasonSetting = 'auto' | SeasonId;
 
@@ -360,6 +360,7 @@ export interface SimulationSnapshot {
   selectedLandingSiteId: string | null;
   timeOfDay: number;
   timeLabel: string;
+  timeSpeed: number;
   activeWeather: WeatherMode;
   season: SeasonId;
   seasonLabel: string;

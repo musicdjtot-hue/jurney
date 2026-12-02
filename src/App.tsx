@@ -41,6 +41,7 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   landingSites: [],
   selectedLandingSiteId: null,
   timeOfDay: 0.69,
+  timeSpeed: 1,
   timeLabel: '16:33 · Закат',
   activeWeather: 'clear',
   season: 'summer',
@@ -889,6 +890,12 @@ export default function App() {
     engineRef.current?.setTimeOfDayManual(val);
   }, []);
 
+  const handleChangeTimeSpeed = useCallback((speed: number) => {
+    hapticTap(8);
+    setTimePreset('auto');
+    engineRef.current?.setTimeSpeed(speed);
+  }, []);
+
   const handleSelectWeather = useCallback((setting: WeatherSetting) => {
     hapticTap(8);
     setWeatherSetting(setting);
@@ -1124,6 +1131,7 @@ export default function App() {
         timePreset={timePreset}
         onSelectTimePreset={handleSelectTimePreset}
         onScrubTime={handleScrubTime}
+        onChangeTimeSpeed={handleChangeTimeSpeed}
         weatherSetting={weatherSetting}
         onSelectWeather={handleSelectWeather}
         seasonSetting={seasonSetting}
