@@ -223,7 +223,10 @@ interface TouchControlsProps {
   steerVisual: number;
   onSteerAxisChange: (axis: number) => void;
   onLookStickChange: (x: number, y: number) => void;
-  onControlPress: (key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend', active: boolean) => void;
+  onControlPress: (
+    key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend' | 'jump',
+    active: boolean,
+  ) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }
@@ -775,9 +778,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const [stickPos, setStickPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const [pressedMap, setPressedMap] = useState<Record<string, boolean>>({});
-  const activePointersRef = useRef<Map<number, 'throttle' | 'brake' | 'boost' | 'climb' | 'descend'>>(
-    new Map(),
-  );
+  const activePointersRef = useRef<
+    Map<number, 'throttle' | 'brake' | 'boost' | 'climb' | 'descend' | 'jump'>
+  >(new Map());
 
   React.useEffect(() => {
     if (hudHidden || isSeatedOrLying) {
@@ -792,6 +795,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       onControlPress('boost', false);
       onControlPress('climb', false);
       onControlPress('descend', false);
+      onControlPress('jump', false);
     }
   }, [hudHidden, isSeatedOrLying, onControlPress, onLookStickChange, onSteerAxisChange]);
 
@@ -891,7 +895,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   };
 
   const handleHoldStart =
-    (control: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend') =>
+    (control: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend' | 'jump') =>
     (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
       try {
@@ -905,7 +909,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     };
 
   const handleHoldEnd =
-    (control: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend') =>
+    (control: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend' | 'jump') =>
     (e: React.PointerEvent<HTMLButtonElement>) => {
       if (activePointersRef.current.get(e.pointerId) !== control) return;
       e.stopPropagation();
@@ -5232,28 +5236,46 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     <span>{isWalking || inRvCabin ? 'Назад' : 'Тормоз'}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onPointerDown={handleHoldStart('throttle')}
-                    onPointerUp={handleHoldEnd('throttle')}
-                    onPointerCancel={handleHoldEnd('throttle')}
-                    onLostPointerCapture={handleHoldEnd('throttle')}
-                    className={`h-[58px] sm:h-[64px] w-[68px] sm:w-[92px] rounded-2xl border text-sm font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
-                      pressedMap.throttle
-                        ? isWalking || inRvCabin
-                          ? 'bg-emerald-500/45 border-emerald-300 text-white'
-                          : inDeepSpace
-                            ? 'bg-violet-500/45 border-violet-300 text-white'
-                            : inOrbitMode
-                              ? 'bg-cyan-500/45 border-cyan-300 text-white'
-                              : isAir
-                                ? 'bg-sky-500/45 border-sky-300 text-white'
-                                : 'bg-amber-500/45 border-amber-300 text-white'
-                        : 'bg-[#090d14]/84 border-white/20 text-white'
-                    }`}
-                  >
-                    <span>{isWalking || inRvCabin ? 'Идти' : 'Газ'}</span>
-                  </button>
+                  <div className="flex flex-col gap-1.5 items-end shrink-0">
+                    {isWalking && (
+                      <button
+                        type="button"
+                        onPointerDown={handleHoldStart('jump')}
+                        onPointerUp={handleHoldEnd('jump')}
+                        onPointerCancel={handleHoldEnd('jump')}
+                        onLostPointerCapture={handleHoldEnd('jump')}
+                        className={`h-[42px] sm:h-[48px] w-[68px] sm:w-[92px] rounded-xl border text-xs font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
+                          pressedMap.jump
+                            ? 'bg-sky-500/45 border-sky-300 text-white'
+                            : 'bg-[#090d14]/84 border-white/20 text-white'
+                        }`}
+                      >
+                        <span>Прыжок</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onPointerDown={handleHoldStart('throttle')}
+                      onPointerUp={handleHoldEnd('throttle')}
+                      onPointerCancel={handleHoldEnd('throttle')}
+                      onLostPointerCapture={handleHoldEnd('throttle')}
+                      className={`h-[58px] sm:h-[64px] w-[68px] sm:w-[92px] rounded-2xl border text-sm font-semibold inline-flex items-center justify-center shadow-xl active:scale-95 transition-transform touch-none shrink-0 ${
+                        pressedMap.throttle
+                          ? isWalking || inRvCabin
+                            ? 'bg-emerald-500/45 border-emerald-300 text-white'
+                            : inDeepSpace
+                              ? 'bg-violet-500/45 border-violet-300 text-white'
+                              : inOrbitMode
+                                ? 'bg-cyan-500/45 border-cyan-300 text-white'
+                                : isAir
+                                  ? 'bg-sky-500/45 border-sky-300 text-white'
+                                  : 'bg-amber-500/45 border-amber-300 text-white'
+                          : 'bg-[#090d14]/84 border-white/20 text-white'
+                      }`}
+                    >
+                      <span>{isWalking || inRvCabin ? 'Идти' : 'Газ'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

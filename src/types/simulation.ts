@@ -335,6 +335,7 @@ export interface ControlInputs {
   climb: boolean;
   descend: boolean;
   boost: boolean;
+  jump?: boolean;
 }
 
 export interface SaveMetaSnapshot {

@@ -75,6 +75,8 @@ export class VehiclePhysics {
   public companionHeading = 0;
   public companionMoveSpeed = 0;
   public boostTimer = 0;
+  private jumpVerticalSpeed = 0;
+  private companionJumpSpeed = 0;
 
   public isOverWater = false;
   public isUnderwater = false;
@@ -1023,6 +1025,20 @@ export class VehiclePhysics {
 
     this.walkerPos.y = this.activeFloorY;
     this.resolveWalkObstacles(this.walkerPos, 0.58, nearbyBuildings, Boolean(options?.skipCarCollision));
+
+    if (inputs.jump && this.walkerPos.y <= this.activeFloorY + 0.05 && this.jumpVerticalSpeed === 0 && !this.isSwimming) {
+      this.jumpVerticalSpeed = 5.2;
+      this.companionJumpSpeed = 4.8;
+    }
+    if (this.jumpVerticalSpeed !== 0 || this.walkerPos.y > this.activeFloorY) {
+      this.jumpVerticalSpeed -= 14 * delta;
+      this.walkerPos.y += this.jumpVerticalSpeed * delta;
+      if (this.walkerPos.y <= this.activeFloorY) {
+        this.walkerPos.y = this.activeFloorY;
+        this.jumpVerticalSpeed = 0;
+      }
+    }
+
     if (this.walkClampRect) {
       const r = this.walkClampRect;
       this.walkerPos.x = THREE.MathUtils.clamp(this.walkerPos.x, r.x - r.halfW, r.x + r.halfW);
@@ -1121,7 +1137,19 @@ export class VehiclePhysics {
     }
 
     this.companionPos.y = this.activeFloorY;
-    this.resolveWalkObstacles(this.companionPos, 0.48, nearbyBuildings, Boolean(options?.skipCarCollision));
+    const compHit = this.resolveWalkObstacles(this.companionPos, 0.48, nearbyBuildings, Boolean(options?.skipCarCollision));
+    if (compHit && this.companionJumpSpeed === 0 && !this.companionIsSwimming) {
+      this.companionJumpSpeed = 4.8;
+    }
+    if (this.companionJumpSpeed !== 0 || this.companionPos.y > this.activeFloorY) {
+      this.companionJumpSpeed -= 14 * delta;
+      this.companionPos.y += this.companionJumpSpeed * delta;
+      if (this.companionPos.y <= this.activeFloorY) {
+        this.companionPos.y = this.activeFloorY;
+        this.companionJumpSpeed = 0;
+      }
+    }
+
     if (this.walkClampRect) {
       const r = this.walkClampRect;
       this.companionPos.x = THREE.MathUtils.clamp(this.companionPos.x, r.x - r.halfW, r.x + r.halfW);
@@ -1159,7 +1187,8 @@ export class VehiclePhysics {
     pedRadius: number,
     nearbyBuildings: BuildingFootprint[],
     skipCarCollision = false,
-  ): void {
+  ): boolean {
+    let collided = false;
     for (let i = 0; i < nearbyBuildings.length; i++) {
       const b = nearbyBuildings[i];
       if (this.activeFloorY > 0.5 && b.height <= this.activeFloorY + 0.8) {
@@ -1171,6 +1200,7 @@ export class VehiclePhysics {
       const ez = b.halfD + pedRadius;
 
       if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
+        collided = true;
         const penX = ex - Math.abs(dx);
         const penZ = ez - Math.abs(dz);
         if (penX < penZ) {
@@ -1181,7 +1211,7 @@ export class VehiclePhysics {
       }
     }
 
-    if (skipCarCollision || Math.abs(this.position.y - this.activeFloorY) > 2.2) return;
+    if (skipCarCollision || Math.abs(this.position.y - this.activeFloorY) > 2.2) return collided;
 
     const relX = pos.x - this.position.x;
     const relZ = pos.z - this.position.z;
@@ -1194,6 +1224,7 @@ export class VehiclePhysics {
     const halfCarBack = 5.15;
     const halfCarFront = 2.75;
     if (localX > -halfCarW && localX < halfCarW && localZ > -halfCarFront && localZ < halfCarBack) {
+      collided = true;
       const penLeft = localX + halfCarW;
       const penRight = halfCarW - localX;
       const penFront = localZ + halfCarFront;
@@ -1210,5 +1241,6 @@ export class VehiclePhysics {
       pos.x = this.position.x + pushedX * cosH + pushedZ * sinH;
       pos.z = this.position.z - pushedX * sinH + pushedZ * cosH;
     }
+    return collided;
   }
 }

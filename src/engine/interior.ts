@@ -864,6 +864,20 @@ export class InteriorScene {
     this.addBox(this.aquaparkGroup, 7.0, 1.8, 0.3, 7.85, -0.9, 3.95, poolWallMat);
     this.addBox(this.aquaparkGroup, 6.7, 0.04, 7.3, 7.85, -0.15, 0.15, waterMat);
 
+    // Pool ladders (vertical steel rails & rungs leading out of the pools)
+    for (const [lx, lz, ladderH] of [
+      [-9.65, -1.5, 4.2],
+      [3.15, -1.5, 4.2],
+      [4.65, 0.0, 2.0],
+      [11.15, 0.0, 2.0],
+    ]) {
+      this.addBox(this.aquaparkGroup, 0.04, ladderH, 0.04, lx - 0.12, ladderH * 0.5 - 0.5, lz, steelMat);
+      this.addBox(this.aquaparkGroup, 0.04, ladderH, 0.04, lx + 0.12, ladderH * 0.5 - 0.5, lz, steelMat);
+      for (let ry = -ladderH * 0.45; ry < ladderH * 0.45; ry += 0.35) {
+        this.addBox(this.aquaparkGroup, 0.28, 0.04, 0.04, lx, ry, lz, steelMat);
+      }
+    }
+
     // Hall perimeter walls & glass dome skylight ceiling
     this.addBox(this.aquaparkGroup, 0.4, 10.6, 26.6, -14.5, 5.2, 0, wallMat);
     this.addBox(this.aquaparkGroup, 0.4, 10.6, 26.6, 14.5, 5.2, 0, wallMat);

@@ -1007,7 +1007,10 @@ export default function App() {
   }, []);
 
   const handleControlPress = useCallback(
-    (key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend', active: boolean) => {
+    (
+      key: 'throttle' | 'brake' | 'boost' | 'climb' | 'descend' | 'jump',
+      active: boolean,
+    ) => {
       if (active) {
         hapticTap(8);
         engineRef.current?.unlockAudioFromUi();

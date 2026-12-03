@@ -2176,7 +2176,6 @@ export class CoruscantEngine {
       const cost = this.quests.credits >= 15 ? 15 : 0;
       this.quests.credits -= cost;
       this.rpgHp = Math.min(playerStats.maxHp, this.rpgHp + 40);
-      this.physics.triggerBoost();
       this.audio.playChime('coffee');
       this.quests.showToast(
         cost > 0
