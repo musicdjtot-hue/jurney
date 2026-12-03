@@ -2317,6 +2317,7 @@ export class BlondeWalkerRig {
     visible: boolean,
     pose: CompanionPose = 'walk',
     defending = false,
+    isUnderwater = false,
   ): void {
     this.group.visible = visible;
     const combatSaberActive = visible && this.hasEquippedWeapon && defending && pose === 'walk';
@@ -2401,17 +2402,22 @@ export class BlondeWalkerRig {
     }
 
     if (pose === 'swim') {
-      const swimming = moveSpeed > 0.25;
+      const swimming = moveSpeed > 0.25 || isUnderwater;
       const stroke = elapsed * (swimming ? 4.4 : 2.1);
-      const bodyTilt = swimming ? -1.16 : -0.35;
+      const bodyTilt = isUnderwater ? -1.42 : swimming ? -1.16 : -0.35;
       this.bodyGroup.rotation.x = THREE.MathUtils.damp(this.bodyGroup.rotation.x, bodyTilt, 8, delta);
       this.bodyGroup.position.y = THREE.MathUtils.damp(
         this.bodyGroup.position.y,
-        (swimming ? 0.76 : 0.04) + Math.sin(elapsed * 2.3) * 0.045,
+        (isUnderwater ? 0.56 : swimming ? 0.76 : 0.04) + Math.sin(elapsed * 2.3) * 0.045,
         8,
         delta,
       );
-      this.bodyGroup.position.z = THREE.MathUtils.damp(this.bodyGroup.position.z, swimming ? 0.18 : 0, 8, delta);
+      this.bodyGroup.position.z = THREE.MathUtils.damp(
+        this.bodyGroup.position.z,
+        isUnderwater ? 0.28 : swimming ? 0.18 : 0,
+        8,
+        delta,
+      );
       this.torsoPivot.rotation.z = THREE.MathUtils.damp(this.torsoPivot.rotation.z, Math.sin(stroke) * 0.08, 8, delta);
       this.torsoPivot.rotation.x = THREE.MathUtils.damp(this.torsoPivot.rotation.x, swimming ? -0.12 : 0.02, 8, delta);
 
@@ -2434,8 +2440,13 @@ export class BlondeWalkerRig {
         this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, -0.52 - Math.cos(stroke) * 0.16, 8, delta);
       }
 
-      // Keep chin comfortably up above waterline while swimming
-      this.headPivot.rotation.x = THREE.MathUtils.damp(this.headPivot.rotation.x, swimming ? 0.92 : 0.22, 8, delta);
+      // Keep chin comfortably up at surface, or look forward smoothly when submerged
+      this.headPivot.rotation.x = THREE.MathUtils.damp(
+        this.headPivot.rotation.x,
+        isUnderwater ? 0.58 : swimming ? 0.92 : 0.22,
+        8,
+        delta,
+      );
       this.headPivot.rotation.y = THREE.MathUtils.damp(this.headPivot.rotation.y, Math.sin(elapsed * 0.7) * 0.14, 6, delta);
       this.headPivot.rotation.z = THREE.MathUtils.damp(this.headPivot.rotation.z, 0, 6, delta);
       return;

@@ -974,6 +974,22 @@ export function createNeonSignTextures(maxAnisotropy: number): THREE.CanvasTextu
       sub: 'КОФЕ · БУРГЕРЫ · СВЕЖАЯ ПРЕССА',
       glyphs: '△ ▽ △',
     },
+    {
+      bg: '#041a24',
+      border: '#06b6d4',
+      accent: '#67e8f9',
+      title: 'АКВАПАРК · ЛИФТ',
+      sub: '12 ЭТАЖ · ГОРКИ И БАССЕЙНЫ 24/7',
+      glyphs: '≈ 🌊 ≈',
+    },
+    {
+      bg: '#1c071b',
+      border: '#ec4899',
+      accent: '#fde047',
+      title: 'КИНОТЕАТР 3D · IMAX',
+      sub: 'ПРЕМЬЕРЫ КАЖДЫЙ ЧАС · ВХОД ВДОЛЬ АЛЛЕИ',
+      glyphs: '★ 🎬 ★',
+    },
   ];
 
   return configs.map((cfg) => {

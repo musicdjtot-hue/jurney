@@ -14,7 +14,15 @@ export type PlanetId = string;
 
 export type CabinThemeId = 'auto' | 'amber' | 'ice' | 'emerald' | 'rose' | 'violet';
 
-export type InteriorMode = 'none' | 'cafe' | 'hotel' | 'observatory' | 'serbos';
+export type InteriorMode = 'none' | 'cafe' | 'hotel' | 'observatory' | 'serbos' | 'aquapark';
+
+export interface ElevatorOption {
+  id: string;
+  floorLabel: string;
+  title: string;
+  subtitle: string;
+  target: 'street' | 'aquapark' | 'rooftop';
+}
 
 export type InteriorPose = 'stand' | 'sit' | 'lie';
 
@@ -118,7 +126,12 @@ export interface SpecialSpotInfo {
   z: number;
 }
 
-export type CitySpotKind = 'city_kiosk' | 'conspiracy_terminal' | 'street_informant';
+export type CitySpotKind =
+  | 'city_kiosk'
+  | 'conspiracy_terminal'
+  | 'street_informant'
+  | 'street_musician'
+  | 'observation_deck';
 
 export interface CitySpotInfo {
   id: string;
@@ -152,6 +165,7 @@ export type QuestKind =
   | 'cafe_special'
   | 'serbos_mission'
   | 'rooftop_club'
+  | 'aquapark_visit'
   | 'passenger_transport';
 
 export type RpgRarity = 'common' | 'epic' | 'legendary' | 'mythic';
@@ -439,12 +453,36 @@ export interface SimulationSnapshot {
   nearbyRooftopClubName: string | null;
   isOnRooftopClub: boolean;
   canHoverExitOnRooftop: boolean;
+  nearbyElevatorName: string | null;
+  elevatorOptions: ElevatorOption[];
+  elevatorModalOpen: boolean;
+  canExitFromRooftopElevator: boolean;
+  canRideAquaparkSlide: boolean;
+  isRidingAquaparkSlide: boolean;
+  rooftopBinocularsActive: boolean;
+  canUseRooftopBinoculars: boolean;
   inWaterZone?: boolean;
   isUnderwater?: boolean;
   underwaterDepthM?: number;
   isSwimming?: boolean;
   isAtBeach?: boolean;
+  thirdPersonView?: boolean;
+  nearbyCinemaName?: string | null;
+  worldPois?: WorldPoiInfo[];
   rpg: RpgStateSnapshot;
   toastMessage: string | null;
   saveMeta: SaveMetaSnapshot;
 }
+
+export type PoiCategory = 'cinema' | 'aquapark' | 'monument' | 'landmark';
+
+export interface WorldPoiInfo {
+  id: string;
+  category: PoiCategory;
+  name: string;
+  subtitle: string;
+  x: number;
+  z: number;
+  distanceM: number;
+}
+

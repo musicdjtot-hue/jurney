@@ -26,6 +26,7 @@ import {
   Droplets,
   Eye,
   EyeOff,
+  Film,
   FolderOpen,
   Footprints,
   Heart,
@@ -84,6 +85,7 @@ import type {
   CabinThemeId,
   GameplaySettings,
   LootAutoCollectSettings,
+  PoiCategory,
   RpgOwnerTarget,
   RpgSlot,
   SeasonSetting,
@@ -148,7 +150,15 @@ interface TouchControlsProps {
   onSetCameraZoom: (zoom: number) => void;
   onCaptureCameraPhoto: () => string | null;
   onSummonVehicle: () => void;
+  onInteractCinema: () => void;
+  onToggleThirdPersonView: () => void;
+  onNavigateToPoi: (name: string, x: number, z: number) => void;
   onInteractCitySpot: () => void;
+  onOpenElevator: () => void;
+  onCloseElevator: () => void;
+  onSelectElevatorFloor: (target: 'street' | 'aquapark' | 'rooftop') => void;
+  onRideAquaparkSlide: () => void;
+  onToggleRooftopBinoculars: () => void;
   onToggleEngineIgnition: () => void;
   onUpdateAudioSettings: (partial: Partial<AudioSettings>) => void;
   onToggleAudioMute: () => void;
@@ -363,7 +373,15 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onSetCameraZoom,
   onCaptureCameraPhoto,
   onSummonVehicle,
+  onInteractCinema,
+  onToggleThirdPersonView,
+  onNavigateToPoi,
   onInteractCitySpot,
+  onOpenElevator,
+  onCloseElevator,
+  onSelectElevatorFloor,
+  onRideAquaparkSlide,
+  onToggleRooftopBinoculars,
   onToggleEngineIgnition,
   onUpdateAudioSettings,
   onToggleAudioMute,
@@ -454,7 +472,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const [companionOpen, setCompanionOpen] = useState(false);
   const [cabinOpen, setCabinOpen] = useState(false);
-  const [phoneScreen, setPhoneScreen] = useState<'closed' | 'home' | 'camera' | 'gallery'>('closed');
+  const [phoneScreen, setPhoneScreen] = useState<'closed' | 'home' | 'camera' | 'gallery' | 'interests'>('closed');
+  const [poiFilter, setPoiFilter] = useState<'all' | PoiCategory>('all');
+  const [photoSavedFeedback, setPhotoSavedFeedback] = useState<string | null>(null);
   const [cameraZoom, setCameraZoom] = useState(1.0);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [phonePhotos, setPhonePhotos] = useState<
@@ -518,7 +538,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   };
 
   const handleUpdateCameraZoom = (nextZoom: number) => {
-    const clamped = Math.min(4.5, Math.max(1.0, Number(nextZoom.toFixed(1))));
+    const clamped = Math.min(12.0, Math.max(1.0, Number(nextZoom.toFixed(1))));
     setCameraZoom(clamped);
     onSetCameraZoom(clamped);
   };
@@ -537,6 +557,46 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       timestamp: timePart ? `${timePart} (${stamp})` : stamp,
     };
     persistPhonePhotos([entry, ...phonePhotos].slice(0, 20));
+  };
+
+  const handleSavePhonePhotoToDevice = async (photo: {
+    id: string;
+    dataUrl: string;
+    title: string;
+    timestamp: string;
+  }) => {
+    try {
+      const safeTitle = (photo.title || 'coruscant')
+        .toLowerCase()
+        .replace(/[^a-zа-яё0-9_-]+/gi, '_')
+        .slice(0, 24);
+      const filename = `coruscant_${safeTitle || 'photo'}_${Date.now()}.jpg`;
+      let downloadUrl = photo.dataUrl;
+      let objectUrl: string | null = null;
+      try {
+        const res = await fetch(photo.dataUrl);
+        const blob = await res.blob();
+        objectUrl = URL.createObjectURL(blob);
+        downloadUrl = objectUrl;
+      } catch {
+        downloadUrl = photo.dataUrl;
+      }
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      if (objectUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl!), 4000);
+      }
+      setPhotoSavedFeedback('Фото сохранено на устройство');
+      window.setTimeout(() => setPhotoSavedFeedback(null), 2600);
+    } catch {
+      setPhotoSavedFeedback('Не удалось сохранить снимок');
+      window.setTimeout(() => setPhotoSavedFeedback(null), 2600);
+    }
   };
 
   const handleDeletePhonePhoto = (id: string) => {
@@ -894,7 +954,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     ? 'За стол к Сербосу'
                     : snapshot.interiorMode === 'observatory'
                       ? 'На скамью'
-                      : 'На диван'}
+                      : snapshot.interiorMode === 'aquapark'
+                        ? 'На шезлонг'
+                        : 'На диван'}
               </span>
             </button>
           )}
@@ -1004,6 +1066,30 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             >
               <Telescope className={`${iconCls} text-cyan-300`} />
               <span>{compact ? 'Галактики' : 'Изучить галактики'}</span>
+            </button>
+          )}
+
+          {snapshot.interiorMode === 'aquapark' && snapshot.canRideAquaparkSlide && (
+            <button
+              type="button"
+              onClick={onRideAquaparkSlide}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`${btnCls} bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_16px_rgba(34,211,238,0.35)]`}
+            >
+              <Droplets className={`${iconCls} text-cyan-200`} />
+              <span>{compact ? 'С горки!' : 'Скатиться с горки'}</span>
+            </button>
+          )}
+
+          {snapshot.interiorMode === 'aquapark' && snapshot.nearbyElevatorName && (
+            <button
+              type="button"
+              onClick={onOpenElevator}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`${btnCls} bg-indigo-500/35 border-indigo-300/75 text-white`}
+            >
+              <Building2 className={`${iconCls} text-indigo-200`} />
+              <span>Лифт (этажи)</span>
             </button>
           )}
 
@@ -1290,6 +1376,34 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           </button>
         )}
 
+        {snapshot.nearbyElevatorName && !inAnySpace && (
+          <button
+            type="button"
+            onClick={onOpenElevator}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`${btnCls} bg-indigo-500/35 border-indigo-300/75 text-white shadow-[0_0_14px_rgba(99,102,241,0.32)]`}
+          >
+            <Building2 className={`${iconCls} text-indigo-200`} />
+            <span>{compact ? 'Лифт' : 'Лифт (этажи)'}</span>
+          </button>
+        )}
+
+        {(snapshot.canUseRooftopBinoculars || snapshot.rooftopBinocularsActive) && !inAnySpace && (
+          <button
+            type="button"
+            onClick={onToggleRooftopBinoculars}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`${btnCls} ${
+              snapshot.rooftopBinocularsActive
+                ? 'bg-cyan-500/40 border-cyan-200 text-white shadow-[0_0_14px_rgba(34,211,238,0.4)]'
+                : 'bg-cyan-500/25 border-cyan-400/60 text-cyan-100'
+            }`}
+          >
+            <Telescope className={`${iconCls} text-cyan-200`} />
+            <span>{snapshot.rooftopBinocularsActive ? 'Бинокль ✓' : 'Бинокль 3.2×'}</span>
+          </button>
+        )}
+
         {snapshot.nearbyCitySpot && !inAnySpace && (
           <button
             type="button"
@@ -1300,13 +1414,21 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 ? 'bg-emerald-500/30 border-emerald-300/70 text-emerald-50'
                 : snapshot.nearbyCitySpot.kind === 'city_kiosk'
                   ? 'bg-amber-500/30 border-amber-300/70 text-amber-50'
-                  : 'bg-sky-500/30 border-sky-300/70 text-sky-50'
+                  : snapshot.nearbyCitySpot.kind === 'street_musician'
+                    ? 'bg-fuchsia-500/30 border-fuchsia-300/70 text-fuchsia-50'
+                    : snapshot.nearbyCitySpot.kind === 'observation_deck'
+                      ? 'bg-cyan-500/30 border-cyan-300/70 text-cyan-50'
+                      : 'bg-sky-500/30 border-sky-300/70 text-sky-50'
             }`}
           >
             {snapshot.nearbyCitySpot.kind === 'conspiracy_terminal' ? (
               <Sparkles className={`${iconCls} text-emerald-300`} />
             ) : snapshot.nearbyCitySpot.kind === 'city_kiosk' ? (
               <Coffee className={`${iconCls} text-amber-300`} />
+            ) : snapshot.nearbyCitySpot.kind === 'street_musician' ? (
+              <Music className={`${iconCls} text-fuchsia-300`} />
+            ) : snapshot.nearbyCitySpot.kind === 'observation_deck' ? (
+              <Telescope className={`${iconCls} text-cyan-300`} />
             ) : (
               <MessageCircle className={`${iconCls} text-sky-300`} />
             )}
@@ -1327,6 +1449,18 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           >
             <Coffee className={`${iconCls} text-rose-300`} />
             <span>Кафе</span>
+          </button>
+        )}
+
+        {snapshot.nearbyCinemaName && !inAnySpace && (
+          <button
+            type="button"
+            onClick={onInteractCinema}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`${btnCls} bg-fuchsia-500/25 border-fuchsia-400/55 text-fuchsia-100`}
+          >
+            <Film className={`${iconCls} text-fuchsia-300`} />
+            <span>Кино</span>
           </button>
         )}
 
@@ -1717,6 +1851,28 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             )}
           </div>
         )}
+
+      {/* Swimming & Diving Control Hint */}
+      {!hudHidden && isWalking && (snapshot.isSwimming || snapshot.isUnderwater) && !snapshot.toastMessage && (
+        <div className="pointer-events-none fixed top-20 sm:top-16 left-1/2 -translate-x-1/2 z-20 max-w-[92vw] w-fit">
+          <div className="px-3.5 py-1.5 rounded-xl bg-[#090d14]/88 border border-cyan-400/40 text-[11px] sm:text-xs font-medium text-cyan-100 shadow-lg text-center">
+            {snapshot.isUnderwater
+              ? 'Под водой · Смотрите вверх + Идти, чтобы всплыть'
+              : 'Плавание · Смотрите вниз на воду + Идти, чтобы нырнуть'}
+          </div>
+        </div>
+      )}
+
+      {/* Rooftop Binoculars Scope Overlay */}
+      {!hudHidden && snapshot.rooftopBinocularsActive && (
+        <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+          <div className="w-[min(76vw,440px)] h-[min(56vh,280px)] rounded-3xl border-2 border-cyan-300/45 shadow-[0_0_0_9999px_rgba(3,7,14,0.42)] flex items-end justify-center pb-3">
+            <span className="px-2.5 py-0.5 rounded-lg bg-[#090d14]/85 border border-cyan-300/45 text-[11px] font-mono-tabular text-cyan-200">
+              Панорамный бинокль · 3.2×
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Serbos House Dialog Banner */}
       {!hudHidden && snapshot.interiorMode === 'serbos' && snapshot.serbosDialogLine && (
@@ -2327,220 +2483,426 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </div>
       )}
 
-      {/* Smartphone Home & Gallery Screens */}
-      {!hudHidden && (phoneScreen === 'home' || phoneScreen === 'gallery') && (
-        <div
-          className="relative z-20 pointer-events-auto self-center w-[min(340px,90vw)] max-h-[74dvh] overflow-y-auto touch-pan-y rounded-[28px] bg-[#080d16]/96 border-2 border-slate-500/45 shadow-2xl p-4 flex flex-col gap-3 my-auto"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {/* Phone Notch & Status */}
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-            <div className="flex items-center gap-2 min-w-0">
-              {phoneScreen === 'gallery' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPhotoId(null);
-                    setPhoneScreen('home');
-                  }}
-                  className="min-h-[34px] min-w-[34px] rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 inline-flex items-center justify-center shrink-0"
-                  aria-label="Назад в телефон"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              ) : (
-                <Smartphone className="w-4 h-4 text-emerald-300 shrink-0" />
-              )}
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-semibold text-white truncate">
-                  {phoneScreen === 'gallery'
-                    ? `Галерея (${phonePhotos.length})`
-                    : 'Смартфон'}
-                </h2>
-                <p className="text-[10px] text-slate-400 font-mono-tabular">
-                  {snapshot.timeLabel.split(' · ')[0]} · {snapshot.planetName}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedPhotoId(null);
-                setPhoneScreen('closed');
-              }}
-              className="min-h-[36px] min-w-[36px] rounded-lg text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
-              aria-label="Убрать телефон"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {phoneScreen === 'home' ? (
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => setPhoneScreen('camera')}
-                className="min-h-[60px] px-3.5 py-2.5 rounded-2xl border border-sky-400/45 bg-sky-500/20 hover:bg-sky-500/30 text-left flex items-center gap-3 transition-colors"
-              >
-                <div className="w-10 h-10 rounded-xl bg-sky-500/30 border border-sky-300/50 flex items-center justify-center shrink-0">
-                  <Camera className="w-5 h-5 text-sky-200" />
-                </div>
+      {/* Smartphone Home, Interests & Gallery Screens */}
+      {!hudHidden &&
+        (phoneScreen === 'home' || phoneScreen === 'gallery' || phoneScreen === 'interests') && (
+          <div
+            className={`relative z-20 pointer-events-auto self-center ${
+              phoneScreen === 'gallery'
+                ? 'w-[min(560px,94vw)] landscape:w-[min(640px,94vw)]'
+                : phoneScreen === 'interests'
+                  ? 'w-[min(460px,94vw)] landscape:w-[min(540px,92vw)]'
+                  : 'w-[min(360px,92vw)] landscape:w-[min(460px,90vw)]'
+            } max-h-[82dvh] landscape:max-h-[88dvh] overflow-y-auto touch-pan-y rounded-[24px] sm:rounded-[28px] bg-[#080d16]/96 border-2 border-slate-500/45 shadow-2xl p-3 sm:p-4 flex flex-col gap-2.5 sm:gap-3 my-auto`}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {/* Phone Notch & Status */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+              <div className="flex items-center gap-2 min-w-0">
+                {phoneScreen === 'gallery' || phoneScreen === 'interests' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPhotoId(null);
+                      setPhotoSavedFeedback(null);
+                      setPhoneScreen('home');
+                    }}
+                    className="min-h-[34px] min-w-[34px] rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 inline-flex items-center justify-center shrink-0"
+                    aria-label="Назад в телефон"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <Smartphone className="w-4 h-4 text-emerald-300 shrink-0" />
+                )}
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Камера</div>
-                  <div className="text-[11px] text-sky-200/85">
-                    Обзор по сторонам, зум и фотоснимки
-                  </div>
+                  <h2 className="font-display text-sm font-semibold text-white truncate">
+                    {phoneScreen === 'gallery'
+                      ? `Галерея (${phonePhotos.length})`
+                      : phoneScreen === 'interests'
+                        ? 'Интересы рядом'
+                        : 'Смартфон'}
+                  </h2>
+                  <p className="text-[10px] text-slate-400 font-mono-tabular truncate">
+                    {snapshot.timeLabel.split(' · ')[0]} · {snapshot.planetName}
+                  </p>
                 </div>
-              </button>
-
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   setSelectedPhotoId(null);
-                  setPhoneScreen('gallery');
+                  setPhotoSavedFeedback(null);
+                  setPhoneScreen('closed');
                 }}
-                className="min-h-[60px] px-3.5 py-2.5 rounded-2xl border border-violet-400/45 bg-violet-500/20 hover:bg-violet-500/30 text-left flex items-center justify-between gap-3 transition-colors"
+                className="min-h-[36px] min-w-[36px] rounded-lg text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
+                aria-label="Убрать телефон"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-violet-500/30 border border-violet-300/50 flex items-center justify-center shrink-0">
-                    <ImageIcon className="w-5 h-5 text-violet-200" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white">Галерея</div>
-                    <div className="text-[11px] text-violet-200/85">
-                      Просмотр и удаление снимков
-                    </div>
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded-lg bg-white/10 text-xs font-mono-tabular text-violet-100 shrink-0">
-                  {phonePhotos.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSummonVehicle();
-                  if (snapshot.isWalking) {
-                    setPhoneScreen('closed');
-                  }
-                }}
-                className={`min-h-[60px] px-3.5 py-2.5 rounded-2xl border text-left flex items-center gap-3 transition-colors ${
-                  snapshot.isWalking
-                    ? 'border-amber-400/55 bg-amber-500/22 hover:bg-amber-500/32'
-                    : 'border-white/15 bg-white/5 hover:bg-white/10'
-                }`}
-              >
-                <div className="w-10 h-10 rounded-xl bg-amber-500/30 border border-amber-300/50 flex items-center justify-center shrink-0">
-                  <Car className="w-5 h-5 text-amber-200" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Вызвать машину</div>
-                  <div className="text-[11px] text-amber-200/85">
-                    {snapshot.isWalking
-                      ? 'Автодом прилетит к вашей позиции'
-                      : 'Доступно, когда вы идёте пешком'}
-                  </div>
-                </div>
+                <X className="w-4 h-4" />
               </button>
             </div>
-          ) : (() => {
-            const activePhoto = selectedPhotoId
-              ? phonePhotos.find((p) => p.id === selectedPhotoId) ?? null
-              : null;
 
-            if (activePhoto) {
-              return (
-                <div className="flex flex-col gap-2.5">
-                  <div className="relative rounded-2xl overflow-hidden border border-white/15 bg-black">
-                    <img
-                      src={activePhoto.dataUrl}
-                      alt={activePhoto.title}
-                      className="w-full max-h-[42dvh] object-contain"
-                    />
+            {phoneScreen === 'home' ? (
+              <div className="grid grid-cols-1 landscape:grid-cols-2 sm:grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPhoneScreen('camera')}
+                  className="min-h-[54px] px-3 py-2 rounded-2xl border border-sky-400/45 bg-sky-500/20 hover:bg-sky-500/30 text-left flex items-center gap-3 transition-colors"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/30 border border-sky-300/50 flex items-center justify-center shrink-0">
+                    <Camera className="w-4 h-4 text-sky-200" />
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
-                    <span className="truncate">{activePhoto.title}</span>
-                    <span className="font-mono-tabular text-slate-400 shrink-0">
-                      {activePhoto.timestamp}
-                    </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-white">Камера (до 12×)</div>
+                    <div className="text-[11px] text-sky-200/85 truncate">
+                      Обзор по сторонам, зум и фотоснимки
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPhotoId(null)}
-                      className="flex-1 min-h-[40px] px-3 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
-                    >
-                      К списку
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePhonePhoto(activePhoto.id)}
-                      className="min-h-[40px] px-3.5 rounded-xl border border-rose-400/55 bg-rose-500/25 hover:bg-rose-500/38 text-xs font-semibold text-rose-100 inline-flex items-center gap-1.5"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Удалить</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            }
+                </button>
 
-            if (phonePhotos.length === 0) {
-              return (
-                <div className="py-5 px-2 text-center flex flex-col items-center gap-3">
-                  <ImageIcon className="w-9 h-9 text-slate-500" />
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    В галерее пока нет снимков. Откройте камеру, выберите масштаб и сделайте кадр!
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setPhoneScreen('camera')}
-                    className="min-h-[40px] px-4 rounded-xl bg-sky-500/30 border border-sky-400/60 text-xs font-semibold text-white inline-flex items-center gap-1.5"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Открыть камеру</span>
-                  </button>
-                </div>
-              );
-            }
-
-            return (
-              <div className="grid grid-cols-2 gap-2 max-h-[48dvh] overflow-y-auto pr-0.5">
-                {phonePhotos.map((photo) => (
-                  <div
-                    key={photo.id}
-                    className="group relative rounded-xl overflow-hidden border border-white/15 bg-black/70"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPhotoId(photo.id)}
-                      className="w-full block text-left"
-                    >
-                      <img
-                        src={photo.dataUrl}
-                        alt={photo.title}
-                        className="w-full h-24 object-cover"
-                      />
-                      <div className="px-1.5 py-1 bg-black/80 text-[10px] text-slate-200 truncate">
-                        {photo.timestamp}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPhotoId(null);
+                    setPhotoSavedFeedback(null);
+                    setPhoneScreen('gallery');
+                  }}
+                  className="min-h-[54px] px-3 py-2 rounded-2xl border border-violet-400/45 bg-violet-500/20 hover:bg-violet-500/30 text-left flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-violet-500/30 border border-violet-300/50 flex items-center justify-center shrink-0">
+                      <ImageIcon className="w-4 h-4 text-violet-200" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white">Галерея</div>
+                      <div className="text-[11px] text-violet-200/85 truncate">
+                        Просмотр, скачивание на телефон
                       </div>
-                    </button>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-lg bg-white/10 text-xs font-mono-tabular text-violet-100 shrink-0">
+                    {phonePhotos.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPhoneScreen('interests')}
+                  className="min-h-[54px] px-3 py-2 rounded-2xl border border-emerald-400/45 bg-emerald-500/20 hover:bg-emerald-500/30 text-left flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/30 border border-emerald-300/50 flex items-center justify-center shrink-0">
+                      <Compass className="w-4 h-4 text-emerald-200" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white">Интересы рядом</div>
+                      <div className="text-[11px] text-emerald-200/85 truncate">
+                        Кино, аквапарки, памятники · автопилот
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-lg bg-white/10 text-xs font-mono-tabular text-emerald-100 shrink-0">
+                    {(snapshot.worldPois ?? []).length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleThirdPersonView}
+                  className={`min-h-[54px] px-3 py-2 rounded-2xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                    snapshot.thirdPersonView
+                      ? 'border-cyan-400/60 bg-cyan-500/25 hover:bg-cyan-500/35'
+                      : 'border-white/15 bg-white/6 hover:bg-white/12'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                        snapshot.thirdPersonView
+                          ? 'bg-cyan-500/35 border-cyan-300/60'
+                          : 'bg-white/10 border-white/20'
+                      }`}
+                    >
+                      <Eye className="w-4 h-4 text-cyan-200" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white">Вид от 3-го лица</div>
+                      <div className="text-[11px] text-cyan-200/85 truncate">
+                        {snapshot.thirdPersonView
+                          ? 'Включён · вид со спины'
+                          : 'Выключен · от 1-го лица'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold shrink-0 ${
+                      snapshot.thirdPersonView
+                        ? 'bg-cyan-400/30 text-cyan-100'
+                        : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {snapshot.thirdPersonView ? 'ВКЛ' : 'ВЫКЛ'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSummonVehicle();
+                    if (snapshot.isWalking) {
+                      setPhoneScreen('closed');
+                    }
+                  }}
+                  className={`landscape:col-span-2 sm:col-span-1 min-h-[54px] px-3 py-2 rounded-2xl border text-left flex items-center gap-3 transition-colors ${
+                    snapshot.isWalking
+                      ? 'border-amber-400/55 bg-amber-500/22 hover:bg-amber-500/32'
+                      : 'border-white/15 bg-white/5 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/30 border border-amber-300/50 flex items-center justify-center shrink-0">
+                    <Car className="w-4 h-4 text-amber-200" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-white">Вызвать машину</div>
+                    <div className="text-[11px] text-amber-200/85 truncate">
+                      {snapshot.isWalking
+                        ? 'Автодом прилетит к вашей позиции'
+                        : 'Доступно, когда вы идёте пешком'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            ) : phoneScreen === 'interests' ? (
+              (() => {
+                const allPois = snapshot.worldPois ?? [];
+                const filteredPois =
+                  poiFilter === 'all'
+                    ? allPois
+                    : allPois.filter((p) => p.category === poiFilter);
+                const filterOptions: { id: 'all' | PoiCategory; label: string }[] = [
+                  { id: 'all', label: 'Все' },
+                  { id: 'cinema', label: 'Кино' },
+                  { id: 'aquapark', label: 'Аквапарки' },
+                  { id: 'monument', label: 'Памятники' },
+                  { id: 'landmark', label: 'Места' },
+                ];
+
+                return (
+                  <div className="flex flex-col gap-2.5 min-h-0">
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {filterOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPoiFilter(opt.id)}
+                          className={`min-h-[32px] px-2.5 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                            poiFilter === opt.id
+                              ? 'bg-emerald-500/30 border-emerald-400/70 text-emerald-100'
+                              : 'bg-white/6 border-white/15 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {inAnySpace ? (
+                      <div className="py-5 px-3 text-center text-xs text-slate-300 rounded-2xl border border-white/10 bg-white/5">
+                        Спуститесь на поверхность планеты, чтобы увидеть ближайшие кинотеатры, аквапарки и памятники.
+                      </div>
+                    ) : filteredPois.length === 0 ? (
+                      <div className="py-5 px-3 text-center text-xs text-slate-300 rounded-2xl border border-white/10 bg-white/5">
+                        В этой категории поблизости объектов не найдено.
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2 max-h-[52dvh] landscape:max-h-[54dvh] overflow-y-auto pr-0.5">
+                        {filteredPois.map((poi) => {
+                          const distLabel =
+                            poi.distanceM >= 1000
+                              ? `${(poi.distanceM / 1000).toFixed(1)} км`
+                              : `${poi.distanceM} м`;
+                          return (
+                            <div
+                              key={poi.id}
+                              className="p-2.5 rounded-2xl border border-white/12 bg-white/5 flex items-center justify-between gap-2.5"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                                    poi.category === 'cinema'
+                                      ? 'bg-fuchsia-500/25 border-fuchsia-400/45 text-fuchsia-200'
+                                      : poi.category === 'aquapark'
+                                        ? 'bg-cyan-500/25 border-cyan-400/45 text-cyan-200'
+                                        : poi.category === 'monument'
+                                          ? 'bg-amber-500/25 border-amber-400/45 text-amber-200'
+                                          : 'bg-emerald-500/25 border-emerald-400/45 text-emerald-200'
+                                  }`}
+                                >
+                                  {poi.category === 'cinema' ? (
+                                    <Film className="w-4 h-4" />
+                                  ) : poi.category === 'aquapark' ? (
+                                    <Droplets className="w-4 h-4" />
+                                  ) : poi.category === 'monument' ? (
+                                    <Sparkles className="w-4 h-4" />
+                                  ) : (
+                                    <MapPin className="w-4 h-4" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-white truncate">
+                                    {poi.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-300 truncate">
+                                    {poi.subtitle} ·{' '}
+                                    <span className="font-mono-tabular text-emerald-300">
+                                      {distLabel}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onNavigateToPoi(poi.name, poi.x, poi.z);
+                                  setPhoneScreen('closed');
+                                }}
+                                className="min-h-[36px] px-2.5 rounded-xl bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-400/60 text-[11px] font-semibold text-emerald-100 inline-flex items-center gap-1 shrink-0"
+                              >
+                                <Navigation className="w-3.5 h-3.5" />
+                                <span>Автопилот</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            ) : (() => {
+              const activePhoto = selectedPhotoId
+                ? phonePhotos.find((p) => p.id === selectedPhotoId) ?? null
+                : null;
+
+              if (activePhoto) {
+                return (
+                  <div className="flex flex-col landscape:flex-row sm:flex-row gap-3 items-stretch min-h-0">
+                    <div className="flex-1 min-w-0 rounded-2xl overflow-hidden border border-white/15 bg-black flex items-center justify-center p-1">
+                      <img
+                        src={activePhoto.dataUrl}
+                        alt={activePhoto.title}
+                        className="w-full h-full max-h-[44dvh] landscape:max-h-[56dvh] sm:max-h-[50dvh] object-contain rounded-xl"
+                      />
+                    </div>
+                    <div className="flex flex-col justify-between gap-2.5 landscape:w-48 sm:w-48 shrink-0">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-xs font-semibold text-white break-words">
+                          {activePhoto.title}
+                        </span>
+                        <span className="text-[11px] font-mono-tabular text-slate-400">
+                          {activePhoto.timestamp}
+                        </span>
+                        {photoSavedFeedback && (
+                          <div className="mt-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-[11px] font-medium text-emerald-200">
+                            {photoSavedFeedback}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap landscape:flex-col sm:flex-col gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSavePhonePhotoToDevice(activePhoto)}
+                          className="flex-1 min-h-[40px] px-3 rounded-xl border border-emerald-400/55 bg-emerald-500/25 hover:bg-emerald-500/38 text-xs font-semibold text-emerald-100 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Сохранить</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoSavedFeedback(null);
+                            setSelectedPhotoId(null);
+                          }}
+                          className="flex-1 min-h-[40px] px-3 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                        >
+                          К списку
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePhonePhoto(activePhoto.id)}
+                          className="min-h-[40px] px-3 rounded-xl border border-rose-400/55 bg-rose-500/25 hover:bg-rose-500/38 text-xs font-semibold text-rose-100 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Удалить</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (phonePhotos.length === 0) {
+                return (
+                  <div className="py-5 px-2 text-center flex flex-col items-center gap-3">
+                    <ImageIcon className="w-9 h-9 text-slate-500" />
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      В галерее пока нет снимков. Откройте камеру, выберите масштаб до 12× и сделайте кадр!
+                    </p>
                     <button
                       type="button"
-                      onClick={() => handleDeletePhonePhoto(photo.id)}
-                      aria-label="Удалить фото"
-                      className="absolute top-1 right-1 w-7 h-7 rounded-lg bg-black/75 border border-white/20 text-rose-200 hover:bg-rose-600/80 inline-flex items-center justify-center"
+                      onClick={() => setPhoneScreen('camera')}
+                      className="min-h-[40px] px-4 rounded-xl bg-sky-500/30 border border-sky-400/60 text-xs font-semibold text-white inline-flex items-center gap-1.5"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Открыть камеру</span>
                     </button>
                   </div>
-                ))}
-              </div>
-            );
-          })()}
-        </div>
-      )}
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-3 landscape:grid-cols-3 gap-2 max-h-[54dvh] landscape:max-h-[58dvh] overflow-y-auto pr-0.5">
+                  {phonePhotos.map((photo) => (
+                    <div
+                      key={photo.id}
+                      className="group relative rounded-xl overflow-hidden border border-white/15 bg-black/75 flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPhotoSavedFeedback(null);
+                          setSelectedPhotoId(photo.id);
+                        }}
+                        className="w-full block text-left"
+                      >
+                        <div className="aspect-video w-full bg-black overflow-hidden">
+                          <img
+                            src={photo.dataUrl}
+                            alt={photo.title}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="px-1.5 py-1 bg-black/85 text-[10px] text-slate-200 truncate">
+                          {photo.timestamp}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePhonePhoto(photo.id)}
+                        aria-label="Удалить фото"
+                        className="absolute top-1 right-1 w-7 h-7 rounded-lg bg-black/75 border border-white/20 text-rose-200 hover:bg-rose-600/80 inline-flex items-center justify-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
       {/* Live Phone Camera Viewfinder Overlay (Center remains open for drag-look) */}
       {!hudHidden && phoneScreen === 'camera' && (
@@ -2558,9 +2920,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border border-white/40 rounded-full" />
           </div>
 
-          {/* Camera Top Pill */}
+          {/* Camera Top Bar */}
           <div
-            className="fixed top-16 sm:top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#090d14]/88 border border-white/20 shadow-xl"
+            className="fixed top-14 sm:top-14 landscape:top-12 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#090d14]/88 border border-white/20 shadow-xl"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <button
@@ -2573,7 +2935,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </button>
             <span className="inline-flex items-center gap-1.5 text-xs font-mono-tabular font-semibold text-white px-1">
               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-              <span>КАМЕРА · {cameraZoom.toFixed(1)}x</span>
+              <span>КАМЕРА · {cameraZoom.toFixed(1)}×</span>
             </span>
             <button
               type="button"
@@ -2585,35 +2947,35 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </button>
           </div>
 
-          {/* Camera Zoom + Shutter Bar (above bottom sticks so sticks stay usable) */}
+          {/* Camera Zoom + Shutter Bar */}
           <div
-            className="fixed bottom-28 sm:bottom-28 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex flex-col items-center gap-2 w-[min(360px,92vw)] px-3 py-2.5 rounded-2xl bg-[#090d14]/90 border border-white/20 shadow-2xl"
+            className="fixed bottom-24 sm:bottom-28 landscape:bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex flex-col items-center gap-2 w-[min(400px,92vw)] px-3 py-2 rounded-2xl bg-[#090d14]/90 border border-white/20 shadow-2xl"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <div className="flex items-center gap-1">
-                {[1, 2, 3, 4].map((preset) => (
+                {[1, 2, 5, 10, 12].map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => handleUpdateCameraZoom(preset)}
-                    className={`min-h-[30px] px-2 rounded-lg text-[11px] font-mono-tabular font-semibold border transition-colors ${
-                      Math.abs(cameraZoom - preset) < 0.2
+                    className={`min-h-[30px] px-1.5 sm:px-2 rounded-lg text-[11px] font-mono-tabular font-semibold border transition-colors ${
+                      Math.abs(cameraZoom - preset) < 0.3
                         ? 'bg-sky-500/35 border-sky-300 text-white'
                         : 'bg-white/8 border-white/15 text-slate-300 hover:text-white'
                     }`}
                   >
-                    {preset}x
+                    {preset}×
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 flex-1 max-w-[140px]">
+              <div className="flex items-center gap-1.5 flex-1 max-w-[130px]">
                 <ZoomOut className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <input
                   type="range"
                   min={1}
-                  max={4.5}
-                  step={0.1}
+                  max={12}
+                  step={0.2}
                   value={cameraZoom}
                   onChange={(e) => handleUpdateCameraZoom(Number(e.target.value))}
                   aria-label="Масштаб камеры"
@@ -2628,9 +2990,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedPhotoId(null);
+                  setPhotoSavedFeedback(null);
                   setPhoneScreen('gallery');
                 }}
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-white/20 bg-white/10 overflow-hidden flex items-center justify-center shrink-0"
+                className="min-h-[42px] min-w-[42px] rounded-xl border border-white/20 bg-white/10 overflow-hidden flex items-center justify-center shrink-0"
                 aria-label="Открыть галерею"
               >
                 {phonePhotos[0] ? (
@@ -2647,7 +3010,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               <button
                 type="button"
                 onClick={handleTakePhonePhoto}
-                className="w-14 h-14 rounded-full bg-white border-4 border-slate-300 shadow-lg active:scale-90 transition-transform flex items-center justify-center shrink-0"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white border-4 border-slate-300 shadow-lg active:scale-90 transition-transform flex items-center justify-center shrink-0"
                 aria-label="Сделать снимок"
               >
                 <Camera className="w-6 h-6 text-slate-900" />
@@ -2827,6 +3190,25 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   <div className="font-semibold">Зайти в {snapshot.nearbyCafeName}</div>
                   <div className="text-[11px] text-amber-200/75">
                     Присесть за столик на стулья и выпить кофе
+                  </div>
+                </div>
+              </button>
+            )}
+
+            {snapshot.nearbyCinemaName && !insideInterior && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompanionOpen(false);
+                  onInteractCinema();
+                }}
+                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/40 text-left flex items-center gap-2.5 text-xs font-medium text-fuchsia-100"
+              >
+                <Film className="w-4 h-4 text-fuchsia-300 shrink-0" />
+                <div>
+                  <div className="font-semibold">Сходить в {snapshot.nearbyCinemaName}</div>
+                  <div className="text-[11px] text-fuchsia-200/75">
+                    Посмотреть космическую премьеру в 3D со спутницей
                   </div>
                 </div>
               </button>
@@ -3159,6 +3541,80 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </div>
             <Sparkles className="w-4 h-4 text-orange-300 shrink-0" />
           </button>
+        </div>
+      )}
+
+      {/* Multi-floor Building Elevator Menu */}
+      {snapshot.elevatorModalOpen && !hudHidden && snapshot.elevatorOptions.length > 0 && (
+        <div
+          className="relative z-10 pointer-events-auto self-center w-[min(430px,92vw)] max-h-[72dvh] overflow-y-auto touch-pan-y rounded-2xl bg-[#090d14]/95 border border-indigo-400/35 shadow-2xl p-3.5 sm:p-4 flex flex-col gap-2.5 my-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-indigo-300 shrink-0" />
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+                  {snapshot.nearbyElevatorName ?? 'Лифт небоскрёба'}
+                </h2>
+              </div>
+              <p className="text-[11px] text-indigo-200/80 mt-0.5">
+                Выберите нужный этаж комплекса
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseElevator}
+              className="min-h-[40px] min-w-[40px] rounded-lg text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center shrink-0"
+              aria-label="Закрыть панель лифта"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {snapshot.elevatorOptions.map((opt) => {
+              const isCurrent =
+                (opt.target === 'aquapark' && snapshot.interiorMode === 'aquapark') ||
+                (opt.target === 'rooftop' && snapshot.isOnRooftopClub) ||
+                (opt.target === 'street' && !insideInterior && !snapshot.isOnRooftopClub);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSelectElevatorFloor(opt.target)}
+                  className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between gap-3 ${
+                    isCurrent
+                      ? 'bg-indigo-500/25 border-indigo-300/70 text-white'
+                      : 'bg-black/45 hover:bg-white/10 border-white/15 text-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`px-2 py-1 rounded-lg text-xs font-mono-tabular font-semibold shrink-0 ${
+                        opt.target === 'aquapark'
+                          ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                          : opt.target === 'rooftop'
+                            ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                            : 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                      }`}
+                    >
+                      {opt.floorLabel}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{opt.title}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                        {opt.subtitle}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-medium text-indigo-200 shrink-0">
+                    {isCurrent ? 'Вы здесь' : 'Поехать →'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

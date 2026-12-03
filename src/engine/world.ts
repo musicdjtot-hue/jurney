@@ -18,6 +18,7 @@ import type {
   SeasonId,
   SpecialSpotInfo,
   WeatherMode,
+  WorldPoiInfo,
 } from '../types/simulation';
 
 export const CHUNK_SIZE = 320;
@@ -34,6 +35,16 @@ export interface RooftopClubInfo {
   z: number;
   halfW: number;
   halfD: number;
+}
+
+export interface ElevatorTowerInfo {
+  id: string;
+  name: string;
+  aquaparkName: string;
+  rooftopName: string;
+  x: number;
+  z: number;
+  club: RooftopClubInfo;
 }
 
 export interface WaterSample {
@@ -57,6 +68,10 @@ const MAX_LAMP_INSTANCES = 260;
 const MAX_SIGN_PER_STYLE = 36;
 const MAX_KIOSK_INSTANCES = 28;
 const MAX_BENCH_INSTANCES = 140;
+const MAX_ELEVATOR_KIOSK_INSTANCES = 8;
+const MAX_STAGE_INSTANCES = 14;
+const MAX_SCOPE_INSTANCES = 14;
+const MAX_CITIZEN_INSTANCES = 64;
 const MAX_ROAD_INSTANCES = 440;
 const MAX_BRIDGE_INSTANCES = 96;
 const MAX_BEACON_INSTANCES = 180;
@@ -78,6 +93,7 @@ const MAX_PIER_INSTANCES = 18;
 const MAX_UNDERWATER_PROP_INSTANCES = 240;
 const MAX_CAFE_INSTANCES = 24;
 const MAX_HOTEL_INSTANCES = 18;
+const MAX_CINEMA_INSTANCES = 14;
 const MAX_OBS_INSTANCES = 14;
 const MAX_HANGAR_INSTANCES = 12;
 const MAX_SKYGATE_INSTANCES = 14;
@@ -210,7 +226,7 @@ const BIOMES: Record<BiomeId, BiomePreset> = {
     lampColor: '#fef3c7',
     beaconColors: ['#ef4444', '#fbbf24'],
     openThreshold: 0.34,
-    heightScale: 0.44,
+    heightScale: 0.85,
     domeChance: 0.25,
     showSigns: false,
     carCount: 0,
@@ -427,6 +443,16 @@ export function getChunkRoadArms(
   let s = hasSouth(cx, cz);
   let n = hasSouth(cx, cz - 1);
 
+  // Guarantee continuous ring-avenue bypasses around Moscow Red Square (0,0) and Reptiloid Plaza (0,-4)
+  if ((cx === 0 && (cz === 1 || cz === -1 || cz === -3 || cz === -5))) {
+    e = true;
+    w = true;
+  }
+  if ((cx === 1 || cx === -1) && (cz === 0 || cz === -4)) {
+    n = true;
+    s = true;
+  }
+
   // Guarantee that every road segment leads somewhere without dead-ends:
   // if a road enters a chunk, it continues through or connects to an artery
   const count = (n ? 1 : 0) + (s ? 1 : 0) + (e ? 1 : 0) + (w ? 1 : 0);
@@ -511,8 +537,20 @@ interface FlyingCar {
   speed: number;
   bobPhase: number;
   laneMag?: number;
+  avoidOffset?: number;
   lastInterX?: number;
   lastInterZ?: number;
+}
+
+interface CityCitizen {
+  mode: 'sit' | 'musician' | 'stroll';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  phase: number;
+  scale: number;
+  color: string;
 }
 
 interface CityDrone {
@@ -846,6 +884,9 @@ export class CoruscantWorld {
   private hotelBodyMesh: THREE.InstancedMesh;
   private hotelCanopyMesh: THREE.InstancedMesh;
   private hotelGlowMesh: THREE.InstancedMesh;
+  private cinemaBodyMesh: THREE.InstancedMesh;
+  private cinemaMarqueeMesh: THREE.InstancedMesh;
+  private cinemaGlowMesh: THREE.InstancedMesh;
   private obsBaseMesh: THREE.InstancedMesh;
   private obsDomeMesh: THREE.InstancedMesh;
   private obsRingMesh: THREE.InstancedMesh;
@@ -859,6 +900,13 @@ export class CoruscantWorld {
   private kioskAwningMesh!: THREE.InstancedMesh;
   private kioskScreenMesh!: THREE.InstancedMesh;
   private benchMesh!: THREE.InstancedMesh;
+  private elevatorFrameMesh!: THREE.InstancedMesh;
+  private elevatorGlowMesh!: THREE.InstancedMesh;
+  private stageMesh!: THREE.InstancedMesh;
+  private streetScopeMesh!: THREE.InstancedMesh;
+  private citizenBodyMesh!: THREE.InstancedMesh;
+  private citizenHeadMesh!: THREE.InstancedMesh;
+  private cityCitizens: CityCitizen[] = [];
   private cityDroneMesh!: THREE.InstancedMesh;
   private cityDrones: CityDrone[] = [];
 
@@ -914,6 +962,7 @@ export class CoruscantWorld {
   private skyGates: SkyGateAnchor[] = [];
   private roadGates: RoadGateAnchor[] = [];
   private rooftopClubs: RooftopClubInfo[] = [];
+  private elevatorTowers: ElevatorTowerInfo[] = [];
   private rooftopPoolGroups: {
     group: THREE.Group;
     waterMat: THREE.MeshStandardMaterial;
@@ -1264,6 +1313,9 @@ export class CoruscantWorld {
       roughness: 0.65,
       metalness: 0.28,
       envMapIntensity: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.attachWetRoadShader(this.roadMaterial);
     const roadGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -1379,6 +1431,59 @@ export class CoruscantWorld {
       });
     }
 
+    // 5c. Elevator Lobbies (Ground-floor portals into Aquapark & Rooftop), Street Stages, Telescopes & Living Citizens
+    const elevFrameGeo = new THREE.BoxGeometry(3.4, 3.8, 3.2);
+    const elevFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.3,
+      metalness: 0.75,
+    });
+    this.elevatorFrameMesh = new THREE.InstancedMesh(elevFrameGeo, elevFrameMat, MAX_ELEVATOR_KIOSK_INSTANCES);
+    this.elevatorFrameMesh.frustumCulled = false;
+    this.group.add(this.elevatorFrameMesh);
+
+    const elevGlowGeo = new THREE.BoxGeometry(0.35, 3.0, 2.2);
+    const elevGlowMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, toneMapped: false });
+    this.elevatorGlowMesh = new THREE.InstancedMesh(elevGlowGeo, elevGlowMat, MAX_ELEVATOR_KIOSK_INSTANCES);
+    this.elevatorGlowMesh.frustumCulled = false;
+    this.group.add(this.elevatorGlowMesh);
+
+    const stageGeo = new THREE.CylinderGeometry(2.1, 2.35, 0.34, 16);
+    const stageMat = new THREE.MeshStandardMaterial({
+      color: 0x312e81,
+      emissive: 0x6366f1,
+      emissiveIntensity: 0.35,
+      roughness: 0.4,
+      metalness: 0.45,
+    });
+    this.stageMesh = new THREE.InstancedMesh(stageGeo, stageMat, MAX_STAGE_INSTANCES);
+    this.stageMesh.frustumCulled = false;
+    this.group.add(this.stageMesh);
+
+    const scopeGeo = new THREE.CylinderGeometry(0.14, 0.22, 1.35, 8);
+    const scopeMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.3,
+      roughness: 0.28,
+      metalness: 0.8,
+    });
+    this.streetScopeMesh = new THREE.InstancedMesh(scopeGeo, scopeMat, MAX_SCOPE_INSTANCES);
+    this.streetScopeMesh.frustumCulled = false;
+    this.group.add(this.streetScopeMesh);
+
+    const citBodyGeo = new THREE.CapsuleGeometry(0.19, 0.78, 5, 8);
+    const citBodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.08 });
+    this.citizenBodyMesh = new THREE.InstancedMesh(citBodyGeo, citBodyMat, MAX_CITIZEN_INSTANCES);
+    this.citizenBodyMesh.frustumCulled = false;
+    this.group.add(this.citizenBodyMesh);
+
+    const citHeadGeo = new THREE.SphereGeometry(0.155, 8, 8);
+    const citHeadMat = new THREE.MeshStandardMaterial({ color: 0xe8be9e, roughness: 0.58, metalness: 0.02 });
+    this.citizenHeadMesh = new THREE.InstancedMesh(citHeadGeo, citHeadMat, MAX_CITIZEN_INSTANCES);
+    this.citizenHeadMesh.frustumCulled = false;
+    this.group.add(this.citizenHeadMesh);
+
     this.disposables.push(
       kioskBodyGeo,
       kioskBodyMat,
@@ -1390,6 +1495,18 @@ export class CoruscantWorld {
       benchMat,
       droneGeo,
       droneMat,
+      elevFrameGeo,
+      elevFrameMat,
+      elevGlowGeo,
+      elevGlowMat,
+      stageGeo,
+      stageMat,
+      scopeGeo,
+      scopeMat,
+      citBodyGeo,
+      citBodyMat,
+      citHeadGeo,
+      citHeadMat,
     );
 
     // 6. Rooftop Aviation Beacons
@@ -1480,6 +1597,47 @@ export class CoruscantWorld {
       hotelCanopyMat,
       hotelGlowGeo,
       hotelGlowMat,
+    );
+
+    // 6c-2. Neon 3D Cinema & IMAX Marquee Buildings (3 instanced draw calls)
+    const cinemaBodyGeo = new THREE.BoxGeometry(17.5, 13.5, 19.0);
+    const cinemaBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x1e132b,
+      roughness: 0.42,
+      metalness: 0.42,
+    });
+    this.cinemaBodyMesh = new THREE.InstancedMesh(cinemaBodyGeo, cinemaBodyMat, MAX_CINEMA_INSTANCES);
+    this.cinemaBodyMesh.frustumCulled = false;
+    this.group.add(this.cinemaBodyMesh);
+
+    const cinemaMarqueeGeo = new THREE.BoxGeometry(5.6, 1.4, 14.2);
+    const cinemaMarqueeMat = new THREE.MeshStandardMaterial({
+      color: 0xdb2777,
+      emissive: 0xbe185d,
+      emissiveIntensity: 0.72,
+      roughness: 0.28,
+      metalness: 0.35,
+    });
+    this.cinemaMarqueeMesh = new THREE.InstancedMesh(cinemaMarqueeGeo, cinemaMarqueeMat, MAX_CINEMA_INSTANCES);
+    this.cinemaMarqueeMesh.frustumCulled = false;
+    this.group.add(this.cinemaMarqueeMesh);
+
+    const cinemaGlowGeo = new THREE.BoxGeometry(0.45, 7.6, 14.8);
+    const cinemaGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xf472b6,
+      toneMapped: false,
+    });
+    this.cinemaGlowMesh = new THREE.InstancedMesh(cinemaGlowGeo, cinemaGlowMat, MAX_CINEMA_INSTANCES);
+    this.cinemaGlowMesh.frustumCulled = false;
+    this.group.add(this.cinemaGlowMesh);
+
+    this.disposables.push(
+      cinemaBodyGeo,
+      cinemaBodyMat,
+      cinemaMarqueeGeo,
+      cinemaMarqueeMat,
+      cinemaGlowGeo,
+      cinemaGlowMat,
     );
 
     // 6d. Walk-In Observatory Planetarium Domes (3 instanced draw calls)
@@ -1649,21 +1807,25 @@ export class CoruscantWorld {
     this.disposables.push(groundCarGeo, groundCarMat, headTailGeo, headTailMat);
 
     const earthCarColors = ['#e2e8f0', '#1e293b', '#dc2626', '#2563eb', '#facc15', '#475569', '#059669'];
-    // Even highway grid coordinates guarantee continuous N-S and E-W asphalt arteries
-    const roadHighwaysX = [-640, 0];
-    const roadHighwaysZ = [-640, 0, 640];
+    // Ring avenues & outer grid lines so initial ground cars NEVER start pointed at Moscow Red Square or Reptiloid walls
+    const roadHighwaysX = [-640, -320, 320];
+    const roadHighwaysZ = [-640, -320, 320, 640];
     for (let i = 0; i < GROUND_CAR_COUNT; i++) {
       const axisZ = i % 2 === 0;
       const sign = i % 4 < 2 ? 1 : -1;
       const laneMag = 4.6 + (i % 2) * 5.2;
       // Right-hand traffic: +Z drives on -X side of center, -Z on +X; +X drives on +Z side, -X on -Z
       const signedLane = axisZ ? -sign * laneMag : sign * laneMag;
-      const gxInit = axisZ
+      let gxInit = axisZ
         ? roadHighwaysX[Math.floor(i / 4) % roadHighwaysX.length] + signedLane
         : -580 + ((i * 67) % 860);
-      const gzInit = axisZ
+      let gzInit = axisZ
         ? -580 + ((i * 73) % 1160)
         : roadHighwaysZ[Math.floor(i / 4) % roadHighwaysZ.length] + signedLane;
+      if (Math.hypot(gxInit, gzInit) < 165) {
+        gxInit = axisZ ? 320 + signedLane : -320;
+        gzInit = axisZ ? 320 : 320 + signedLane;
+      }
       this.groundCars.push({
         x: gxInit,
         y: 0.02,
@@ -2146,7 +2308,7 @@ export class CoruscantWorld {
       railMat,
     );
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 8; i++) {
       const g = new THREE.Group();
       g.visible = false;
 
@@ -2210,22 +2372,41 @@ export class CoruscantWorld {
       bOrb.position.set(-14.5, 14.3, -14.5);
       g.add(bPole, bOrb);
 
+      // Rooftop Express Elevator Booth at (+13.8, 0, -13.8)
+      const elevBooth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, 2.8), barMat);
+      elevBooth.position.set(13.8, 1.6, -13.8);
+      const elevPortal = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.35, 0.25), neonCyanMat);
+      elevPortal.position.set(13.8, 1.25, -12.35);
+      const elevHeader = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.35, 0.3), neonPinkMat);
+      elevHeader.position.set(13.8, 2.85, -12.35);
+      g.add(elevBooth, elevPortal, elevHeader);
+      this.disposables.push(elevBooth.geometry, elevPortal.geometry, elevHeader.geometry);
+
+      // Panoramic Rooftop Binoculars Stand at (-14.5, 0, +14.5)
+      const binoPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 1.38, 8), frameMat);
+      binoPost.position.set(-14.5, 0.69, 14.5);
+      const binoHead = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.22, 0.56), neonCyanMat);
+      binoHead.position.set(-14.5, 1.44, 14.5);
+      binoHead.rotation.y = Math.PI * 0.25;
+      g.add(binoPost, binoHead);
+      this.disposables.push(binoPost.geometry, binoHead.geometry);
+
       this.group.add(g);
       this.rooftopPoolGroups.push({ group: g, waterMat });
     }
   }
 
   private buildSpecialLandmarks(): void {
-    // 1) Moscow Red Square (centered around (0, 0, -10) on Earth)
+    // 1) Moscow Red Square (centered around (0, 0, -18) on Earth, cleanly meeting trimmed road edges)
     this.moscowGroup.visible = false;
-    const cobbleGeo = new THREE.BoxGeometry(88, 0.08, 76);
+    const cobbleGeo = new THREE.BoxGeometry(112, 0.12, 108);
     const cobbleMat = new THREE.MeshStandardMaterial({
       color: 0x4b5563,
       roughness: 0.88,
       metalness: 0.08,
     });
     const cobble = new THREE.Mesh(cobbleGeo, cobbleMat);
-    cobble.position.set(0, -0.02, -10);
+    cobble.position.set(0, -0.07, -18);
     cobble.receiveShadow = true;
     this.moscowGroup.add(cobble);
 
@@ -2363,20 +2544,20 @@ export class CoruscantWorld {
     this.serbosGroup.position.set(-282, 0, 280);
     this.serbosGroup.visible = false;
 
-    const yardGeo = new THREE.BoxGeometry(28, 0.08, 26);
+    const yardGeo = new THREE.BoxGeometry(28, 0.10, 26);
     const yardMat = new THREE.MeshStandardMaterial({ color: 0x3f6b34, roughness: 0.92 });
     const yard = new THREE.Mesh(yardGeo, yardMat);
-    yard.position.set(0, -0.02, 2);
+    yard.position.set(0, -0.09, 2);
     this.serbosGroup.add(yard);
 
     // Scenic lakeside shore & reflective lake right next to Serbos's house
-    const lakeRimGeo = new THREE.CylinderGeometry(17.4, 18.2, 0.07, 28);
+    const lakeRimGeo = new THREE.CylinderGeometry(17.4, 18.2, 0.06, 28);
     const lakeRimMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.9 });
     const lakeRim = new THREE.Mesh(lakeRimGeo, lakeRimMat);
-    lakeRim.position.set(25, 0.0, -2);
+    lakeRim.position.set(25, -0.02, -2);
     this.serbosGroup.add(lakeRim);
 
-    const lakeWaterGeo = new THREE.CylinderGeometry(16.2, 16.2, 0.09, 28);
+    const lakeWaterGeo = new THREE.CylinderGeometry(16.2, 16.2, 0.05, 28);
     const lakeWaterMat = new THREE.MeshStandardMaterial({
       color: 0x1d4ed8,
       emissive: 0x0c4a6e,
@@ -2387,7 +2568,7 @@ export class CoruscantWorld {
     });
     this.attachAnimatedWaterShader(lakeWaterMat, 'lake_water');
     const lakeWater = new THREE.Mesh(lakeWaterGeo, lakeWaterMat);
-    lakeWater.position.set(25, 0.02, -2);
+    lakeWater.position.set(25, 0.015, -2);
     this.serbosGroup.add(lakeWater);
 
     // Wooden dock jutting into the lake + warm pier lantern
@@ -2398,15 +2579,15 @@ export class CoruscantWorld {
     this.serbosGroup.add(dock);
 
     // Stone path leading directly from roadside (-15, 11) to front porch (0, 0)
-    const pathMainGeo = new THREE.BoxGeometry(3.8, 0.1, 14);
+    const pathMainGeo = new THREE.BoxGeometry(3.8, 0.05, 14);
     const pathMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 });
     const pathMain = new THREE.Mesh(pathMainGeo, pathMat);
-    pathMain.position.set(-2, 0.02, 6);
+    pathMain.position.set(-2, 0.005, 6);
     this.serbosGroup.add(pathMain);
 
-    const pathSideGeo = new THREE.BoxGeometry(13, 0.1, 3.6);
+    const pathSideGeo = new THREE.BoxGeometry(13, 0.05, 3.6);
     const pathSide = new THREE.Mesh(pathSideGeo, pathMat);
-    pathSide.position.set(-8.5, 0.02, 10.5);
+    pathSide.position.set(-8.5, 0.005, 10.5);
     this.serbosGroup.add(pathSide);
 
     const houseGeo = new THREE.BoxGeometry(14, 7.6, 11);
@@ -2539,14 +2720,14 @@ export class CoruscantWorld {
     this.reptiloidGroup.position.set(0, 0, -1280);
     this.reptiloidGroup.visible = false;
 
-    const repPlazaGeo = new THREE.BoxGeometry(116, 0.14, 116);
+    const repPlazaGeo = new THREE.BoxGeometry(116, 0.12, 116);
     const repPlazaMat = new THREE.MeshStandardMaterial({
       color: 0x052e2b,
       roughness: 0.42,
       metalness: 0.52,
     });
     const repPlaza = new THREE.Mesh(repPlazaGeo, repPlazaMat);
-    repPlaza.position.set(0, -0.02, 0);
+    repPlaza.position.set(0, -0.08, 0);
     this.reptiloidGroup.add(repPlaza);
 
     const repObsidianMat = new THREE.MeshStandardMaterial({
@@ -2870,7 +3051,10 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     const cz = Math.round(z / CHUNK_SIZE);
     const lx = x - cx * CHUNK_SIZE;
     const lz = z - cz * CHUNK_SIZE;
-    if (this.biomeId === 'earth' && cx === 0 && cz === 0 && Math.abs(x) < 46 && z > -50 && z < 30) {
+    if (this.biomeId === 'earth' && x > -56 && x < 56 && z > -72 && z < 36) {
+      return false;
+    }
+    if (this.biomeId === 'earth' && Math.abs(x) < 58 && Math.abs(z + 1280) < 58) {
       return false;
     }
     const zone = getChunkZone(cx, cz, BIOMES[this.biomeId].openThreshold, this.worldSeed);
@@ -2923,6 +3107,11 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
 
   public isPointOnDrivableRoad(x: number, z: number): boolean {
     if (this.isInBeachNoTrafficZone(x, z)) return false;
+    // Moscow Red Square & Reptiloid Plaza have trimmed roads — traffic yields outside plazas
+    if (this.biomeId === 'earth') {
+      if (x > -57 && x < 57 && z > -73 && z < 37) return false;
+      if (Math.abs(x) < 59 && Math.abs(z + 1280) < 59) return false;
+    }
     const biome = BIOMES[this.biomeId];
     const cx = Math.round(x / CHUNK_SIZE);
     const cz = Math.round(z / CHUNK_SIZE);
@@ -2940,6 +3129,48 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       return false;
     }
     return true;
+  }
+
+  private isBlockedForPedestrian(x: number, z: number): boolean {
+    if (this.isInBeachNoTrafficZone(x, z)) return true;
+    if (this.biomeId === 'earth') {
+      // Moscow Kremlin Wall, St. Basil, GUM footprints
+      if (x > -54 && x < -42 && z > -53 && z < 33) return true;
+      if (Math.abs(x) < 13 && z > -68 && z < -48) return true;
+      if (x > 43 && x < 55 && z > -48 && z < 28) return true;
+      // Reptiloid 4 ziggurats around (0, -1280)
+      if (Math.abs(Math.abs(x) - 40) < 13.5 && Math.abs(Math.abs(z + 1280) - 38) < 13.5) return true;
+    }
+    return false;
+  }
+
+  public getNearestElevatorTower(x: number, z: number): { tower: ElevatorTowerInfo; distance: number } | null {
+    let best: ElevatorTowerInfo | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.elevatorTowers.length; i++) {
+      const t = this.elevatorTowers[i];
+      const d = Math.hypot(t.x - x, t.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    return best ? { tower: best, distance: bestDist } : null;
+  }
+
+  public getElevatorTowerById(id: string): ElevatorTowerInfo | null {
+    for (let i = 0; i < this.elevatorTowers.length; i++) {
+      if (this.elevatorTowers[i].id === id) return this.elevatorTowers[i];
+    }
+    return null;
+  }
+
+  public getRooftopElevatorWorldPos(club: RooftopClubInfo): { x: number; y: number; z: number } {
+    return { x: club.x + 13.8, y: club.y, z: club.z - 13.8 };
+  }
+
+  public getRooftopBinocularsWorldPos(club: RooftopClubInfo): { x: number; y: number; z: number } {
+    return { x: club.x - 14.5, y: club.y, z: club.z + 14.5 };
   }
 
   public getWorldSeed(): number {
@@ -2966,6 +3197,112 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
 
   public getNearestObservatory(x: number, z: number): { landmark: WorldLandmark; distance: number } | null {
     return this.getNearestLandmarkOfType(x, z, 'observatory');
+  }
+
+  public getNearestCinema(x: number, z: number): { landmark: WorldLandmark; distance: number } | null {
+    return this.getNearestLandmarkOfType(x, z, 'cinema');
+  }
+
+  public fillWorldPois(refX: number, refZ: number, out: WorldPoiInfo[]): WorldPoiInfo[] {
+    out.length = 0;
+    const seenIds = new Set<string>();
+
+    for (let i = 0; i < this.elevatorTowers.length; i++) {
+      const t = this.elevatorTowers[i];
+      seenIds.add(t.id);
+      out.push({
+        id: t.id,
+        category: 'aquapark',
+        name: t.aquaparkName,
+        subtitle: `Небоскрёб-лифт · ${t.rooftopName} (12 / 35 эт.)`,
+        x: t.x,
+        z: t.z,
+        distanceM: Math.round(Math.hypot(t.x - refX, t.z - refZ)),
+      });
+    }
+
+    for (let i = 0; i < this.landmarks.length; i++) {
+      const l = this.landmarks[i];
+      if (l.type === 'aquapark' || seenIds.has(l.id)) continue;
+      seenIds.add(l.id);
+      const category = l.type === 'cinema' ? 'cinema' : 'landmark';
+      const subtitle =
+        l.type === 'cinema'
+          ? 'Кинотеатр 3D · Премьеры и попкорн'
+          : l.type === 'cafe'
+            ? 'Уютное кафе на проспекте'
+            : l.type === 'hotel'
+              ? 'Отель · Номер и отдых вдвоём'
+              : l.type === 'observatory'
+                ? 'Планетарий и купол звёзд'
+                : 'Городская локация';
+      out.push({
+        id: l.id,
+        category,
+        name: l.name,
+        subtitle,
+        x: l.x,
+        z: l.z,
+        distanceM: Math.round(Math.hypot(l.x - refX, l.z - refZ)),
+      });
+    }
+
+    for (let i = 0; i < this.specialSpots.length; i++) {
+      const s = this.specialSpots[i];
+      if (seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
+      out.push({
+        id: s.id,
+        category: 'monument',
+        name: s.name,
+        subtitle: 'Главная достопримечательность',
+        x: s.x,
+        z: s.z,
+        distanceM: Math.round(Math.hypot(s.x - refX, s.z - refZ)),
+      });
+    }
+
+    if (this.biomeId === 'earth') {
+      const earthBuiltins: { id: string; name: string; subtitle: string; x: number; z: number }[] = [
+        { id: 'red_square', name: 'Красная площадь · Москва', subtitle: 'Кремль, Собор Василия Блаженного и ГУМ', x: 0, z: -10 },
+        { id: 'serbos_house', name: 'Дом Сербоса у озера', subtitle: 'Уютный дом у берега озера', x: -292, z: 288 },
+        { id: 'dome_edge', name: 'Край Земли · Ледяная стена', subtitle: 'Граница купола и проход на север', x: 0, z: -974 },
+        { id: 'reptiloid_city', name: 'Город рептилоидов', subtitle: 'Тайный мегаполис за ледяной стеной', x: 0, z: -1280 },
+      ];
+      for (const eb of earthBuiltins) {
+        if (!seenIds.has(eb.id)) {
+          seenIds.add(eb.id);
+          out.push({
+            id: eb.id,
+            category: 'monument',
+            name: eb.name,
+            subtitle: eb.subtitle,
+            x: eb.x,
+            z: eb.z,
+            distanceM: Math.round(Math.hypot(eb.x - refX, eb.z - refZ)),
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < this.citySpots.length; i++) {
+      const cs = this.citySpots[i];
+      if (seenIds.has(cs.id)) continue;
+      if (cs.kind !== 'street_musician' && cs.kind !== 'conspiracy_terminal' && cs.kind !== 'observation_deck') continue;
+      seenIds.add(cs.id);
+      out.push({
+        id: cs.id,
+        category: 'monument',
+        name: cs.name,
+        subtitle: cs.actionLabel,
+        x: cs.x,
+        z: cs.z,
+        distanceM: Math.round(Math.hypot(cs.x - refX, cs.z - refZ)),
+      });
+    }
+
+    out.sort((a, b) => a.distanceM - b.distanceM);
+    return out;
   }
 
   public getRoadGates(): RoadGateAnchor[] {
@@ -3306,6 +3643,8 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.skyGates.length = 0;
     this.roadGates.length = 0;
     this.rooftopClubs.length = 0;
+    this.elevatorTowers.length = 0;
+    this.cityCitizens.length = 0;
     for (let i = 0; i < this.rooftopPoolGroups.length; i++) {
       this.rooftopPoolGroups[i].group.visible = false;
     }
@@ -3345,8 +3684,12 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     let lampCount = 0;
     let kioskCount = 0;
     let benchCount = 0;
+    let elevatorCount = 0;
+    let stageCount = 0;
+    let scopeCount = 0;
     let cafeCount = 0;
     let hotelCount = 0;
+    let cinemaCount = 0;
     let obsCount = 0;
     let hangarCount = 0;
     let skyGateCount = 0;
@@ -3404,7 +3747,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         // 2. Sunny Coastal Beach Chunks (cx === 2, |cz| <= 1)
         if (zone === 'beach') {
           if (sandCount < MAX_SAND_INSTANCES) {
-            _dummy.position.set(originX - 96, -2.12, originZ);
+            _dummy.position.set(originX - 96, -2.14, originZ);
             _dummy.rotation.set(0, 0, 0);
             _dummy.scale.set(128, 4, CHUNK_SIZE);
             _dummy.updateMatrix();
@@ -3425,13 +3768,13 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             this.waterMesh.setMatrixAt(waterCount++, _dummy.matrix);
           }
           if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
-            _dummy.position.set(originX - 96, -1.48, originZ);
+            _dummy.position.set(originX - 96, -1.5, originZ);
             _dummy.rotation.set(0, Math.PI / 2, 0);
             _dummy.scale.set(36, 3, 128);
             _dummy.updateMatrix();
             this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
             if (plazaCount < MAX_PLAZA_INSTANCES) {
-              _dummy.position.set(604, -1.48, 0);
+              _dummy.position.set(604, -1.53, 0);
               _dummy.rotation.set(0, 0, 0);
               _dummy.scale.set(28, 3, 44);
               _dummy.updateMatrix();
@@ -3524,7 +3867,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         if (isRiverCol) {
           // East half (x = 296..480) stays continuous plaza/field ground
           const eastTargetMesh = zone === 'city' || zone === 'viaduct' ? this.plazaMesh : this.fieldMesh;
-          const eastY = zone === 'city' || zone === 'viaduct' ? -2.15 : -2.12;
+          const eastY = zone === 'city' || zone === 'viaduct' ? -2.18 : -2.14;
           if (zone === 'city' || zone === 'viaduct') {
             if (plazaCount < MAX_PLAZA_INSTANCES) {
               _dummy.position.set(originX + 68, eastY, originZ);
@@ -3603,85 +3946,153 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         } else if (zone === 'fields') {
           // Fields chunks are split into 4x 160x160 quadrants in the fields handler below so lake basins carve cleanly
         } else if ((zone === 'city' || zone === 'viaduct') && plazaCount < MAX_PLAZA_INSTANCES) {
-          _dummy.position.set(originX, -2.15, originZ);
+          _dummy.position.set(originX, -2.18, originZ);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(CHUNK_SIZE, 4, CHUNK_SIZE);
           _dummy.updateMatrix();
           this.plazaMesh.setMatrixAt(plazaCount++, _dummy.matrix);
         } else if (isNature && fieldCount < MAX_FIELD_INSTANCES) {
-          _dummy.position.set(originX, -2.12, originZ);
+          _dummy.position.set(originX, -2.14, originZ);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(CHUNK_SIZE, 4, CHUNK_SIZE);
           _dummy.updateMatrix();
           this.fieldMesh.setMatrixAt(fieldCount++, _dummy.matrix);
         } else if (plazaCount < MAX_PLAZA_INSTANCES) {
-          _dummy.position.set(originX, -2.15, originZ);
+          _dummy.position.set(originX, -2.18, originZ);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(CHUNK_SIZE, 4, CHUNK_SIZE);
           _dummy.updateMatrix();
           this.plazaMesh.setMatrixAt(plazaCount++, _dummy.matrix);
         }
 
-        // Seed-driven connected half-road arms + central intersection plaza
-        if (roadCount < MAX_ROAD_INSTANCES) {
-          _dummy.position.set(originX, -1.49, originZ);
-          _dummy.rotation.set(0, 0, 0);
-          _dummy.scale.set(36, 3, 36);
-          _dummy.updateMatrix();
-          this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
-        }
-        const halfArmLen = CHUNK_SIZE * 0.5;
-        if (arms.n && roadCount < MAX_ROAD_INSTANCES) {
-          _dummy.position.set(originX, -1.5, originZ - halfArmLen * 0.5);
-          _dummy.rotation.set(0, 0, 0);
-          _dummy.scale.set(36, 3, halfArmLen);
-          _dummy.updateMatrix();
-          this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
-        }
-        if (arms.s && roadCount < MAX_ROAD_INSTANCES) {
-          _dummy.position.set(originX, -1.5, originZ + halfArmLen * 0.5);
-          _dummy.rotation.set(0, 0, 0);
-          _dummy.scale.set(36, 3, halfArmLen);
-          _dummy.updateMatrix();
-          this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
-        }
-        if (arms.e && roadCount < MAX_ROAD_INSTANCES) {
-          _dummy.position.set(originX + halfArmLen * 0.5, -1.48, originZ);
-          _dummy.rotation.set(0, Math.PI / 2, 0);
-          _dummy.scale.set(36, 3, halfArmLen);
-          _dummy.updateMatrix();
-          this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
-        }
-        if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
-          if (isRiverCol) {
-            const rX = getRiverCenterX(originZ);
-            const westLen = Math.max(4, rX - 24 - 160);
-            const eastLen = Math.max(4, 320 - (rX + 24));
-            _dummy.position.set(160 + westLen * 0.5, -1.48, originZ);
-            _dummy.rotation.set(0, Math.PI / 2, 0);
-            _dummy.scale.set(36, 3, westLen);
+        // Seed-driven connected non-overlapping road arms + central intersection hub
+        const isRedSqChunk = isEarth && cx === 0 && cz === 0;
+        const isRepSqChunk = isEarth && cx === 0 && cz === -4;
+        const armLen = CHUNK_SIZE * 0.5 - 18; // 142m clear from 36x36 hub edge (prevents Z-fighting!)
+        const armOffset = 18 + armLen * 0.5; // 89m
+
+        if (!isRedSqChunk && !isRepSqChunk) {
+          if (roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX, -1.5, originZ);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, 36);
             _dummy.updateMatrix();
             this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
-
-            if (roadCount < MAX_ROAD_INSTANCES) {
-              _dummy.position.set(320 - eastLen * 0.5, -1.48, originZ);
+          }
+          if (arms.n && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX, -1.5, originZ - armOffset);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, armLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.s && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX, -1.5, originZ + armOffset);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, armLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.e && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX + armOffset, -1.5, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, armLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
+            if (isRiverCol) {
+              const rX = getRiverCenterX(originZ);
+              const westLen = Math.max(4, rX - 24 - 160);
+              const eastLen = Math.max(4, 302 - (rX + 24));
+              _dummy.position.set(160 + westLen * 0.5, -1.5, originZ);
               _dummy.rotation.set(0, Math.PI / 2, 0);
-              _dummy.scale.set(36, 3, eastLen);
+              _dummy.scale.set(36, 3, westLen);
+              _dummy.updateMatrix();
+              this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+
+              if (roadCount < MAX_ROAD_INSTANCES) {
+                _dummy.position.set(302 - eastLen * 0.5, -1.5, originZ);
+                _dummy.rotation.set(0, Math.PI / 2, 0);
+                _dummy.scale.set(36, 3, eastLen);
+                _dummy.updateMatrix();
+                this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+              }
+
+              if (bridgeDeckCount < MAX_BRIDGE_DECK_INSTANCES) {
+                _dummy.position.set(rX, 0.015, originZ);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(1, 1, 1);
+                _dummy.updateMatrix();
+                this.bridgeDeckMesh.setMatrixAt(bridgeDeckCount++, _dummy.matrix);
+              }
+            } else {
+              _dummy.position.set(originX - armOffset, -1.5, originZ);
+              _dummy.rotation.set(0, Math.PI / 2, 0);
+              _dummy.scale.set(36, 3, armLen);
               _dummy.updateMatrix();
               this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
             }
-
-            if (bridgeDeckCount < MAX_BRIDGE_DECK_INSTANCES) {
-              _dummy.position.set(rX, 0.015, originZ);
-              _dummy.rotation.set(0, 0, 0);
-              _dummy.scale.set(1, 1, 1);
-              _dummy.updateMatrix();
-              this.bridgeDeckMesh.setMatrixAt(bridgeDeckCount++, _dummy.matrix);
-            }
-          } else {
-            _dummy.position.set(originX - halfArmLen * 0.5, -1.48, originZ);
+          }
+        } else if (isRedSqChunk) {
+          // Stop roads cleanly at Moscow Red Square cobble boundary (x ∈ [-56, 56], z ∈ [-72, 36])
+          if (arms.n && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(0, -1.5, -116);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, 88);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.s && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(0, -1.5, 98);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, 124);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(-108, -1.5, 0);
             _dummy.rotation.set(0, Math.PI / 2, 0);
-            _dummy.scale.set(36, 3, halfArmLen);
+            _dummy.scale.set(36, 3, 104);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.e && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(108, -1.5, 0);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, 104);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+        } else {
+          // Stop roads cleanly outside Reptiloid Plaza ([-58, 58] around (0, -1280))
+          const repLen = 102;
+          const repOff = 58 + repLen * 0.5;
+          if (arms.n && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX, -1.5, originZ - repOff);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, repLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.s && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX, -1.5, originZ + repOff);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(36, 3, repLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.w && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX - repOff, -1.5, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, repLen);
+            _dummy.updateMatrix();
+            this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
+          }
+          if (arms.e && roadCount < MAX_ROAD_INSTANCES) {
+            _dummy.position.set(originX + repOff, -1.5, originZ);
+            _dummy.rotation.set(0, Math.PI / 2, 0);
+            _dummy.scale.set(36, 3, repLen);
             _dummy.updateMatrix();
             this.roadMesh.setMatrixAt(roadCount++, _dummy.matrix);
           }
@@ -3771,7 +4182,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               this.pondMesh.setMatrixAt(pondCount++, _dummy.matrix);
             } else {
               if (!isRiverCol && fieldCount < MAX_FIELD_INSTANCES) {
-                _dummy.position.set(bx, -2.12, bz);
+                _dummy.position.set(bx, -2.14, bz);
                 _dummy.rotation.set(0, 0, 0);
                 _dummy.scale.set(160, 4, 160);
                 _dummy.updateMatrix();
@@ -3945,21 +4356,23 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           }
         }
 
-        const quadOffsets =
-          isRedSquareChunk || isReptiloidChunk
+        const quadOffsets: [number, number][] =
+          isReptiloidChunk
             ? []
-            : isSerbosChunk
-              ? [
-                  [-92, -92],
-                  [-92, 92],
-                  [92, 92],
-                ]
-              : [
-                  [-92, -92],
-                  [92, -92],
-                  [-92, 92],
-                  [92, 92],
-                ];
+            : isRedSquareChunk
+              ? [[92, 92]]
+              : isSerbosChunk
+                ? [
+                    [-92, -92],
+                    [-92, 92],
+                    [92, 92],
+                  ]
+                : [
+                    [-92, -92],
+                    [92, -92],
+                    [-92, 92],
+                    [92, 92],
+                  ];
 
         for (let q = 0; q < quadOffsets.length; q++) {
           const [qx, qz] = quadOffsets[q];
@@ -4004,20 +4417,24 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           let tier1H = (55 + rHeight * 90) * biome.heightScale * heightMult;
           let tier2H = (35 + rSpire * 75) * biome.heightScale * heightMult;
 
+          const guaranteedHubChunk =
+            (cx === 0 && cz === 0) ||
+            (cx === 0 && cz === 1) ||
+            (cx === 1 && cz === 0) ||
+            (cx === -1 && cz === 0);
           const wantsClub =
             !isPark &&
-            !isRedSquareChunk &&
             !isSerbosChunk &&
             !isReptiloidChunk &&
             q === 0 &&
             Math.abs(gx) <= 1 &&
             Math.abs(gz) <= 1 &&
             clubCount < this.rooftopPoolGroups.length &&
-            ((cx === 0 && cz === 0) || hash2(cx, cz, sOff + 733) > 0.45);
+            (guaranteedHubChunk || hash2(cx, cz, sOff + 733) > 0.25);
 
           if (wantsClub) {
             const rawTotal = Math.max(1, tier1H + tier2H);
-            const targetH = THREE.MathUtils.clamp(rawTotal, 78, 112);
+            const targetH = THREE.MathUtils.clamp(rawTotal, isEarth ? 92 : 96, isEarth ? 132 : 138);
             const s = targetH / rawTotal;
             tier1H *= s;
             tier2H *= s;
@@ -4062,19 +4479,80 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               'Неон-терраса «Мираж»',
               'Руфтоп-клуб «Зенит»',
             ];
+            const clubName = clubNames[(Math.abs(cx * 5 + cz * 3) + clubCount) % clubNames.length];
             const poolObj = this.rooftopPoolGroups[clubCount];
             poolObj.group.position.set(bx, totalH, bz);
             poolObj.group.visible = true;
-            this.rooftopClubs.push({
+            const clubInfo: RooftopClubInfo = {
               id: `club_${cx}_${cz}`,
-              name: clubNames[(Math.abs(cx * 5 + cz * 3) + clubCount) % clubNames.length],
+              name: clubName,
               x: bx,
               y: totalH,
               z: bz,
               halfW: Math.max(17, Math.min(w2 * 0.47, 22)),
               halfD: Math.max(17, Math.min(d2 * 0.47, 22)),
-            });
+            };
+            this.rooftopClubs.push(clubInfo);
             clubCount++;
+
+            // Ground-floor Express Elevator Lobby facing the main road -> Street / Aquapark (12th fl) / Rooftop (35th fl)
+            if (elevatorCount < MAX_ELEVATOR_KIOSK_INSTANCES) {
+              const roadSide = bx > originX ? 1 : -1;
+              const elevX = originX + roadSide * 22.8;
+              const elevZ = bz;
+              _dummy.position.set(elevX, 1.9, elevZ);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              this.elevatorFrameMesh.setMatrixAt(elevatorCount, _dummy.matrix);
+
+              _dummy.position.set(elevX - roadSide * 1.65, 1.65, elevZ);
+              _dummy.updateMatrix();
+              this.elevatorGlowMesh.setMatrixAt(elevatorCount, _dummy.matrix);
+              elevatorCount++;
+
+              // Bright Aquapark + Elevator billboard above lobby & high on skyscraper facade!
+              const aqSignIdx = Math.min(8, this.signMeshes.length - 1);
+              if (this.signMeshes[aqSignIdx] && signCounts[aqSignIdx] < MAX_SIGN_PER_STYLE) {
+                _dummy.position.set(elevX - roadSide * 1.85, 5.8, elevZ);
+                _dummy.rotation.set(0, roadSide > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+                _dummy.scale.set(0.55, 0.55, 1);
+                _dummy.updateMatrix();
+                this.signMeshes[aqSignIdx].setMatrixAt(signCounts[aqSignIdx]++, _dummy.matrix);
+              }
+              if (this.signMeshes[aqSignIdx] && signCounts[aqSignIdx] < MAX_SIGN_PER_STYLE) {
+                _dummy.position.set(bx - roadSide * (baseW * 0.5 + 0.7), 30, elevZ);
+                _dummy.rotation.set(0, roadSide > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+                _dummy.scale.set(1.25, 1.25, 1);
+                _dummy.updateMatrix();
+                this.signMeshes[aqSignIdx].setMatrixAt(signCounts[aqSignIdx]++, _dummy.matrix);
+              }
+
+              const aquaparkNames = [
+                'Крытый аквапарк «Акватория»',
+                'Аквапарк «Неон-Волна»',
+                'Скай-Аквапарк «Лагуна»',
+                'Аквапарк «Кристалл-Спа»',
+              ];
+              const aqName = aquaparkNames[(Math.abs(cx * 3 + cz * 7) + elevatorCount) % aquaparkNames.length];
+              const towerId = `tower_${cx}_${cz}`;
+              this.elevatorTowers.push({
+                id: towerId,
+                name: `Лифт · ${clubName}`,
+                aquaparkName: aqName,
+                rooftopName: clubName,
+                x: elevX - roadSide * 3.4,
+                z: elevZ,
+                club: clubInfo,
+              });
+              this.landmarks.push({
+                id: towerId,
+                type: 'aquapark',
+                name: `${aqName} (Лифт)`,
+                x: elevX - roadSide * 3.4,
+                z: elevZ,
+              });
+            }
           } else {
             if (rSpire <= biome.domeChance && domeCount < MAX_DOME_INSTANCES) {
               const domeR = baseW * 0.27;
@@ -4120,13 +4598,13 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           }
         }
 
-        // Street-level City Life: Roadside Conspiracy Monitors, Sidewalk Benches, Kiosks & Terminals
-        if ((zone === 'city' || isPark) && Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && !isRedSquareChunk && !isSerbosChunk) {
+        // Street-level City Life: Roadside Conspiracy Monitors, Sidewalk Benches + Sitters, Musicians, Telescopes, Kiosks & Terminals
+        if ((zone === 'city' || isPark) && Math.abs(gx) <= 1 && Math.abs(gz) <= 1 && !isSerbosChunk && !isReptiloidChunk) {
           // 1. Eye-level Conspiracy Digital Monitors facing the boulevard (weighted toward first 6 conspiracy signs)
-          const totemCount = zone === 'city' ? 2 : 1;
+          const totemCount = isRedSquareChunk ? 1 : zone === 'city' ? 2 : 1;
           for (let tm = 0; tm < totemCount; tm++) {
             const side = tm % 2 === 0 ? 1 : -1;
-            const tz = originZ + (tm === 0 ? -42 : 46);
+            const tz = originZ + (isRedSquareChunk ? 64 : tm === 0 ? -42 : 46);
             const tx = originX + side * 21.6;
             if (isRiverCol && Math.abs(tx - getRiverCenterX(tz)) < RIVER_HALF_W + 8) continue;
             const sIdx = Math.floor(hash2(cx, cz, sOff + 820 + tm) * Math.min(6, this.signMeshes.length));
@@ -4146,75 +4624,167 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             }
           }
 
-          // 2. Sidewalk Benches along road edge
+          // 2. Sidewalk Benches + Ambient Seated Citizens along road edge
+          const citizenColors = ['#f472b6', '#38bdf8', '#fbbf24', '#34d399', '#a78bfa', '#f97316'];
           for (let b = 0; b < 3 && benchCount < MAX_BENCH_INSTANCES; b++) {
             const side = b % 2 === 0 ? -1 : 1;
             const bxS = originX + side * 20.6;
-            const bzS = originZ - 72 + b * 68;
+            const bzS = isRedSquareChunk ? originZ + 48 + b * 36 : originZ - 72 + b * 68;
             if (isRiverCol && Math.abs(bxS - getRiverCenterX(bzS)) < RIVER_HALF_W + 8) continue;
             _dummy.position.set(bxS, 0.24, bzS);
             _dummy.rotation.set(0, 0, 0);
             _dummy.scale.set(1, 1, 1);
             _dummy.updateMatrix();
             this.benchMesh.setMatrixAt(benchCount++, _dummy.matrix);
+
+            if (
+              this.cityCitizens.length < MAX_CITIZEN_INSTANCES &&
+              (b % 2 === 0 || (cx === 0 && cz === 0))
+            ) {
+              this.cityCitizens.push({
+                mode: 'sit',
+                x: bxS - side * 0.05,
+                y: 0.48,
+                z: bzS + (b === 0 ? -0.35 : 0.3),
+                yaw: side > 0 ? -Math.PI / 2 : Math.PI / 2,
+                phase: b * 1.9 + cx * 0.7 + cz * 1.1,
+                scale: 0.94 + (b % 3) * 0.05,
+                color: citizenColors[(Math.abs(cx + cz) + b) % citizenColors.length],
+              });
+            }
           }
 
-          // 3. Interactive Street Kiosk / Conspiracy Info Terminal / Street Informant
-          if (kioskCount < MAX_KIOSK_INSTANCES) {
+          // 3. Interactive Street Kiosk / Conspiracy Terminal / Street Informant / Street Musician / Telescope Observation Point
+          if (kioskCount < MAX_KIOSK_INSTANCES && !isRedSquareChunk) {
             const kSide = (cx + cz) % 2 === 0 ? 1 : -1;
             const kx = originX + kSide * 22.8;
             const kz = originZ + 28;
             if (!(isRiverCol && Math.abs(kx - getRiverCenterX(kz)) < RIVER_HALF_W + 8)) {
-              const kindPick = Math.abs(cx * 3 + cz * 5 + sOff) % 3;
-              const spotKind =
-                kindPick === 0
-                  ? 'city_kiosk'
-                  : kindPick === 1
-                    ? 'conspiracy_terminal'
-                    : 'street_informant';
+              const kindPick = Math.abs(cx * 3 + cz * 5 + sOff) % 5;
+              if (kindPick === 3 && stageCount < MAX_STAGE_INSTANCES) {
+                // Street Musician Corner Stage
+                _dummy.position.set(kx, 0.17, kz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(1, 1, 1);
+                _dummy.updateMatrix();
+                this.stageMesh.setMatrixAt(stageCount++, _dummy.matrix);
+                if (this.cityCitizens.length < MAX_CITIZEN_INSTANCES) {
+                  this.cityCitizens.push({
+                    mode: 'musician',
+                    x: kx,
+                    y: 0.34,
+                    z: kz,
+                    yaw: kSide > 0 ? -Math.PI / 2 : Math.PI / 2,
+                    phase: cx * 1.3 + cz * 0.8,
+                    scale: 1.0,
+                    color: '#a855f7',
+                  });
+                }
+                this.citySpots.push({
+                  id: `cityspot_${cx}_${cz}`,
+                  kind: 'street_musician',
+                  name: 'Уличный музыкант «Неон-Синт»',
+                  actionLabel: 'Послушать музыку',
+                  x: kx - kSide * 3.4,
+                  z: kz,
+                });
+              } else if (kindPick === 4 && scopeCount < MAX_SCOPE_INSTANCES) {
+                // Street Scenic Observation Deck / Telescope Stand
+                _dummy.position.set(kx, 0.68, kz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(1, 1, 1);
+                _dummy.updateMatrix();
+                this.streetScopeMesh.setMatrixAt(scopeCount++, _dummy.matrix);
+                this.citySpots.push({
+                  id: `cityspot_${cx}_${cz}`,
+                  kind: 'observation_deck',
+                  name: 'Уличный бинокль и обзорная точка',
+                  actionLabel: 'Полюбоваться городом',
+                  x: kx - kSide * 3.0,
+                  z: kz,
+                });
+              } else {
+                const spotKind =
+                  kindPick === 0
+                    ? 'city_kiosk'
+                    : kindPick === 1
+                      ? 'conspiracy_terminal'
+                      : 'street_informant';
 
-              _dummy.position.set(kx, 1.28, kz);
-              _dummy.rotation.set(0, 0, 0);
-              _dummy.scale.set(1, 1, 1);
-              _dummy.updateMatrix();
-              this.kioskBodyMesh.setMatrixAt(kioskCount, _dummy.matrix);
+                _dummy.position.set(kx, 1.28, kz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(1, 1, 1);
+                _dummy.updateMatrix();
+                this.kioskBodyMesh.setMatrixAt(kioskCount, _dummy.matrix);
 
-              _dummy.position.set(kx - kSide * 0.28, 2.58, kz);
-              _dummy.updateMatrix();
-              this.kioskAwningMesh.setMatrixAt(kioskCount, _dummy.matrix);
+                _dummy.position.set(kx - kSide * 0.28, 2.58, kz);
+                _dummy.updateMatrix();
+                this.kioskAwningMesh.setMatrixAt(kioskCount, _dummy.matrix);
 
-              _dummy.position.set(kx - kSide * 1.32, 1.45, kz);
-              _dummy.updateMatrix();
-              this.kioskScreenMesh.setMatrixAt(kioskCount, _dummy.matrix);
-              _color.set(
-                spotKind === 'city_kiosk'
-                  ? '#fbbf24'
-                  : spotKind === 'conspiracy_terminal'
-                    ? '#ef4444'
-                    : '#38bdf8',
-              );
-              this.kioskScreenMesh.setColorAt(kioskCount, _color);
-              kioskCount++;
-
-              this.citySpots.push({
-                id: `cityspot_${cx}_${cz}`,
-                kind: spotKind,
-                name:
+                _dummy.position.set(kx - kSide * 1.32, 1.45, kz);
+                _dummy.updateMatrix();
+                this.kioskScreenMesh.setMatrixAt(kioskCount, _dummy.matrix);
+                _color.set(
                   spotKind === 'city_kiosk'
-                    ? 'Уличный киоск «Эспрессо и хот-дог»'
+                    ? '#fbbf24'
                     : spotKind === 'conspiracy_terminal'
-                      ? 'Терминал «Секреты Купола»'
-                      : 'Уличный хроникёр и инсайдер',
-                actionLabel:
-                  spotKind === 'city_kiosk'
-                    ? 'Киоск: кофе/снек'
-                    : spotKind === 'conspiracy_terminal'
-                      ? 'Читать досье'
-                      : 'Поболтать у киоска',
-                x: kx - kSide * 3.2,
-                z: kz,
+                      ? '#ef4444'
+                      : '#38bdf8',
+                );
+                this.kioskScreenMesh.setColorAt(kioskCount, _color);
+                kioskCount++;
+
+                this.citySpots.push({
+                  id: `cityspot_${cx}_${cz}`,
+                  kind: spotKind,
+                  name:
+                    spotKind === 'city_kiosk'
+                      ? 'Уличный киоск «Эспрессо и хот-дог»'
+                      : spotKind === 'conspiracy_terminal'
+                        ? 'Терминал «Секреты Купола»'
+                        : 'Уличный хроникёр и инсайдер',
+                  actionLabel:
+                    spotKind === 'city_kiosk'
+                      ? 'Киоск: кофе/снек'
+                      : spotKind === 'conspiracy_terminal'
+                        ? 'Читать досье'
+                        : 'Поболтать у киоска',
+                  x: kx - kSide * 3.2,
+                  z: kz,
+                });
+              }
+            }
+          }
+
+          // Guarantee a lively Street Musician corner near Earth/Coruscant starting avenue (z = +62)
+          if (cx === 0 && cz === 0 && stageCount < MAX_STAGE_INSTANCES) {
+            const mx = -22.2;
+            const mz = 62;
+            _dummy.position.set(mx, 0.17, mz);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(1, 1, 1);
+            _dummy.updateMatrix();
+            this.stageMesh.setMatrixAt(stageCount++, _dummy.matrix);
+            if (this.cityCitizens.length < MAX_CITIZEN_INSTANCES) {
+              this.cityCitizens.push({
+                mode: 'musician',
+                x: mx,
+                y: 0.34,
+                z: mz,
+                yaw: Math.PI / 2,
+                phase: 0.6,
+                scale: 1.0,
+                color: '#f472b6',
               });
             }
+            this.citySpots.push({
+              id: 'cityspot_start_musician',
+              kind: 'street_musician',
+              name: 'Уличный музыкант «Горизонт»',
+              actionLabel: 'Послушать живую музыку',
+              x: -19.2,
+              z: 62,
+            });
           }
         }
 
@@ -4316,6 +4886,68 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               z: hotelZ,
             });
             hotelCount++;
+          }
+        }
+
+        // Neon 3D Cinema & IMAX Marquee Hall along city avenues
+        if ((zone === 'city' || isPark) && !isSerbosChunk && !isReptiloidChunk && cinemaCount < MAX_CINEMA_INSTANCES) {
+          const spawnCinema =
+            (cx === 0 && cz === 0) ||
+            (cx === 0 && cz === 1) ||
+            (cx === 1 && cz === 0) ||
+            (cx === -1 && cz === 0) ||
+            hash2(cx, cz, sOff + 677) > 0.42;
+          if (spawnCinema) {
+            const side = cx === 0 && cz === 0 ? -1 : hash2(cx, cz, sOff + 678) > 0.5 ? 1 : -1;
+            const cinX = originX + side * 31.2;
+            const cinZ = cx === 0 && cz === 0 ? originZ + 78 : originZ + 18;
+            if (!(isRiverCol && Math.abs(cinX - getRiverCenterX(cinZ)) < RIVER_HALF_W + 10)) {
+              _dummy.position.set(cinX, 6.75, cinZ);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              this.cinemaBodyMesh.setMatrixAt(cinemaCount, _dummy.matrix);
+
+              _dummy.position.set(cinX - side * 9.0, 4.4, cinZ);
+              _dummy.updateMatrix();
+              this.cinemaMarqueeMesh.setMatrixAt(cinemaCount, _dummy.matrix);
+
+              _dummy.position.set(cinX - side * 8.85, 8.6, cinZ);
+              _dummy.updateMatrix();
+              this.cinemaGlowMesh.setMatrixAt(cinemaCount, _dummy.matrix);
+
+              const cinSignIdx = Math.min(9, this.signMeshes.length - 1);
+              if (this.signMeshes[cinSignIdx] && signCounts[cinSignIdx] < MAX_SIGN_PER_STYLE) {
+                _dummy.position.set(cinX - side * 9.3, 9.8, cinZ);
+                _dummy.rotation.set(0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+                _dummy.scale.set(0.75, 0.75, 1);
+                _dummy.updateMatrix();
+                this.signMeshes[cinSignIdx].setMatrixAt(signCounts[cinSignIdx]++, _dummy.matrix);
+              }
+
+              if (Math.abs(gx) <= 1 && Math.abs(gz) <= 1) {
+                this.activeBuildings.push({
+                  x: cinX,
+                  z: cinZ,
+                  halfW: 8.9,
+                  halfD: 9.6,
+                  height: 13.6,
+                });
+              }
+
+              const cinNames = isEarth
+                ? ['Кинотеатр «Октябрь» IMAX', 'Кинотеатр «Иллюзион»', 'Синема-Парк «Москва»']
+                : ['Кинотеатр «Горизонт 3D»', 'Звёздный IMAX «Космос»', 'Голо-Кино «Орион»'];
+              const cName = cinNames[Math.abs(cx * 7 + cz * 5 + sOff) % cinNames.length];
+              this.landmarks.push({
+                id: `cinema_${cx}_${cz}`,
+                type: 'cinema',
+                name: cName,
+                x: cinX - side * 12.2,
+                z: cinZ,
+              });
+              cinemaCount++;
+            }
           }
         }
 
@@ -4450,6 +5082,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         if (
           roadGateCount < MAX_ROAD_GATE_INSTANCES &&
           !isRedSquareChunk &&
+          !isReptiloidChunk &&
           !isSerbosChunk &&
           (hash2(cx, cz, sOff + 951) > 0.52 || (cx === 0 && cz === -1) || (cx === 1 && cz === 0))
         ) {
@@ -4547,6 +5180,12 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.hotelCanopyMesh.instanceMatrix.needsUpdate = true;
     this.hotelGlowMesh.count = hotelCount;
     this.hotelGlowMesh.instanceMatrix.needsUpdate = true;
+    this.cinemaBodyMesh.count = cinemaCount;
+    this.cinemaBodyMesh.instanceMatrix.needsUpdate = true;
+    this.cinemaMarqueeMesh.count = cinemaCount;
+    this.cinemaMarqueeMesh.instanceMatrix.needsUpdate = true;
+    this.cinemaGlowMesh.count = cinemaCount;
+    this.cinemaGlowMesh.instanceMatrix.needsUpdate = true;
     this.obsBaseMesh.count = obsCount;
     this.obsBaseMesh.instanceMatrix.needsUpdate = true;
     this.obsDomeMesh.count = obsCount;
@@ -4572,6 +5211,20 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     if (this.kioskScreenMesh.instanceColor) this.kioskScreenMesh.instanceColor.needsUpdate = true;
     this.benchMesh.count = benchCount;
     this.benchMesh.instanceMatrix.needsUpdate = true;
+    this.elevatorFrameMesh.count = elevatorCount;
+    this.elevatorFrameMesh.instanceMatrix.needsUpdate = true;
+    this.elevatorGlowMesh.count = elevatorCount;
+    this.elevatorGlowMesh.instanceMatrix.needsUpdate = true;
+    this.stageMesh.count = stageCount;
+    this.stageMesh.instanceMatrix.needsUpdate = true;
+    this.streetScopeMesh.count = scopeCount;
+    this.streetScopeMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < this.cityCitizens.length; i++) {
+      this.citizenBodyMesh.setColorAt(i, _color.set(this.cityCitizens[i].color));
+    }
+    this.citizenBodyMesh.count = this.cityCitizens.length;
+    this.citizenHeadMesh.count = this.cityCitizens.length;
+    if (this.citizenBodyMesh.instanceColor) this.citizenBodyMesh.instanceColor.needsUpdate = true;
     this.beaconMesh.count = beaconCount;
     this.beaconMesh.instanceMatrix.needsUpdate = true;
     if (this.beaconMesh.instanceColor) this.beaconMesh.instanceColor.needsUpdate = true;
@@ -4704,9 +5357,10 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
     this.pondMaterial.envMapIntensity = 1.05 - nightFactor * 0.4;
     this.waterMaterial.envMapIntensity = 1.15 - nightFactor * 0.4;
 
-    // 1. Animate 3D Flying Cars + Thrusters (direct Float32Array writes — zero Object3D.updateMatrix overhead)
+    // 1. Animate 3D Flying Cars + Thrusters (avoid airborne player motorhome!)
     const activeCars = spaceFactor > 0.72 ? 0 : Math.floor(biome.carCount * this.trafficScale);
     const isEarth = this.biomeId === 'earth';
+    const avoidFlyingPlayer = !insideInterior && carPos.y > 10 && spaceFactor < 0.7;
     this.flyingCarMesh.visible = activeCars > 0;
     this.flyingCarGlowMesh.visible = activeCars > 0;
     if (activeCars > 0) {
@@ -4717,8 +5371,27 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       const carWrap = 650;
       for (let i = 0; i < activeCars; i++) {
         const c = this.flyingCars[i];
-        c.x += c.dirX * c.speed * delta;
-        c.z += c.dirZ * c.speed * delta;
+        let flySpeed = c.speed;
+        let latShift = 0;
+        let vertShift = 0;
+        if (avoidFlyingPlayer) {
+          const dxP = carPos.x - c.x;
+          const dzP = carPos.z - c.z;
+          const dyP = carPos.y - c.y;
+          if (Math.abs(dyP) < 7.5 && Math.abs(dxP) < 38 && Math.abs(dzP) < 38) {
+            const ahead = dxP * c.dirX + dzP * c.dirZ;
+            const lateral = dxP * -c.dirZ + dzP * c.dirX;
+            if (ahead > -5 && ahead < 32 && Math.abs(lateral) < 6.5) {
+              flySpeed = ahead < 10 ? 2.5 : c.speed * 0.35;
+              const latSign = lateral >= 0 ? -1 : 1;
+              latShift = latSign * 14 * delta;
+              vertShift = (dyP >= 0 ? -1 : 1) * 5 * delta;
+            }
+          }
+        }
+        c.x += c.dirX * flySpeed * delta + -c.dirZ * latShift;
+        c.z += c.dirZ * flySpeed * delta + c.dirX * latShift;
+        c.y += vertShift;
 
         if (c.x - vehiclePos.x > carWrap) c.x -= carWrap * 2;
         else if (c.x - vehiclePos.x < -carWrap) c.x += carWrap * 2;
@@ -4732,7 +5405,6 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         const flyHidden = this.isInBeachNoTrafficZone(c.x, c.z);
 
         const hoverY = flyHidden ? -9999 : c.y + Math.sin(elapsed * 1.8 + c.bobPhase) * 0.35;
-        // Axis-aligned yaw rotation matrix: cy = dirZ, sy = dirX
         const cy = flyHidden ? 0 : c.dirZ;
         const sy = flyHidden ? 0 : c.dirX;
         const flyScale = flyHidden ? 0 : 1;
@@ -4776,28 +5448,55 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.flyingCarGlowMesh.instanceMatrix.needsUpdate = true;
     }
 
+    const groundTargetBase = isEarth ? GROUND_CAR_COUNT : Math.floor(GROUND_CAR_COUNT * 0.45);
     const activeGroundCars =
-      isEarth && vehiclePos.y < 140 ? Math.max(18, Math.floor(GROUND_CAR_COUNT * this.trafficScale)) : 0;
+      vehiclePos.y < 140 ? Math.max(12, Math.floor(groundTargetBase * this.trafficScale)) : 0;
     this.groundCarMesh.visible = activeGroundCars > 0;
     this.groundCarGlowMesh.visible = activeGroundCars > 0;
+    const carSinG = Math.sin(carHeading);
+    const carCosG = Math.cos(carHeading);
+    const avoidPlayerCarGround = !insideInterior && carPos.y < 3.0;
+
     if (activeGroundCars > 0) {
       this.groundCarMesh.count = activeGroundCars;
       this.groundCarGlowMesh.count = activeGroundCars;
       const gArr = this.groundCarMesh.instanceMatrix.array as Float32Array;
       const gGlowArr = this.groundCarGlowMesh.instanceMatrix.array as Float32Array;
-      const gWrapHalf = CHUNK_SIZE * 2; // 640 -> full wrap 1280 = exact 4 chunks!
+      const gWrapHalf = CHUNK_SIZE * 2;
       const gWrapSpan = CHUNK_SIZE * 4;
       const earthOpen = BIOMES[this.biomeId].openThreshold;
       for (let i = 0; i < activeGroundCars; i++) {
         const c = this.groundCars[i];
         const laneMag = c.laneMag ?? 5.2;
-        const dxP = vehiclePos.x - c.x;
-        const dzP = vehiclePos.z - c.z;
-        const ahead = dxP * c.dirX + dzP * c.dirZ;
-        const lateral = Math.abs(dxP * -c.dirZ + dzP * c.dirX);
-        const yieldStop = isWalking && ahead > 0 && ahead < 9.5 && lateral < 3.0;
-        const effSpeed = yieldStop ? 0 : c.speed;
+        let targetAvoid = 0;
+        let effSpeed = c.speed;
 
+        if (isWalking && vehiclePos.y < 2.2) {
+          const dxW = vehiclePos.x - c.x;
+          const dzW = vehiclePos.z - c.z;
+          const aheadW = dxW * c.dirX + dzW * c.dirZ;
+          const latW = Math.abs(dxW * -c.dirZ + dzW * c.dirX);
+          if (aheadW > -1 && aheadW < 10.5 && latW < 3.4) {
+            effSpeed = 0;
+          }
+        }
+
+        if (avoidPlayerCarGround) {
+          const dxM = carPos.x - c.x;
+          const dzM = carPos.z - c.z;
+          if (Math.abs(dxM) < 26 && Math.abs(dzM) < 26) {
+            const aheadM = dxM * c.dirX + dzM * c.dirZ;
+            const latSigned = dxM * -c.dirZ + dzM * c.dirX;
+            if (aheadM > -3.5 && aheadM < 19.5 && Math.abs(latSigned) < 4.4) {
+              // Steer around player motorhome toward open adjacent lane while staying on 36m asphalt
+              const avoidSign = latSigned >= 0 ? -1 : 1;
+              targetAvoid = avoidSign * 4.8;
+              effSpeed = aheadM < 8.8 ? 0 : c.speed * 0.42;
+            }
+          }
+        }
+
+        c.avoidOffset = THREE.MathUtils.damp(c.avoidOffset ?? 0, targetAvoid, 4.5, delta);
         c.x += c.dirX * effSpeed * delta;
         c.z += c.dirZ * effSpeed * delta;
 
@@ -4825,6 +5524,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           const arms = getChunkRoadArms(cx, cz, this.worldSeed);
           const isValidNeighbor = (nx: number, nz: number): boolean => {
             if (this.isInBeachNoTrafficZone(nx * CHUNK_SIZE, nz * CHUNK_SIZE)) return false;
+            if (isEarth && nx === 0 && (nz === 0 || nz === -4)) return false;
             const zType = getChunkZone(nx, nz, earthOpen, this.worldSeed);
             return zType !== 'beach' && zType !== 'ocean';
           };
@@ -4855,6 +5555,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             if (chosen.dx !== c.dirX || chosen.dz !== c.dirZ) {
               c.dirX = chosen.dx;
               c.dirZ = chosen.dz;
+              c.avoidOffset = 0;
               if (c.dirZ !== 0) {
                 c.x = hubX - c.dirZ * laneMag;
               } else {
@@ -4862,9 +5563,9 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
               }
             }
           } else {
-            // Dead-end near coast: reverse direction cleanly in opposite lane
             c.dirX = -c.dirX;
             c.dirZ = -c.dirZ;
+            c.avoidOffset = 0;
             if (c.dirZ !== 0) {
               c.x = hubX - c.dirZ * laneMag;
             } else {
@@ -4872,33 +5573,108 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
             }
           }
         } else {
-          // Keep lateral lane alignment locked strictly onto the road centerlines
+          // Keep lateral lane alignment locked on road + smooth avoidance shift (clamped inside asphalt!)
+          const effLane = THREE.MathUtils.clamp(
+            (c.dirZ !== 0 ? -c.dirZ * laneMag : c.dirX * laneMag) + (c.avoidOffset ?? 0),
+            -13.5,
+            13.5,
+          );
           if (c.dirZ !== 0) {
-            c.x = hubX - c.dirZ * laneMag;
+            c.x = hubX + effLane;
           } else {
-            c.z = hubZ + c.dirX * laneMag;
+            c.z = hubZ + effLane;
           }
         }
 
-        let groundHidden = !this.isPointOnDrivableRoad(c.x, c.z);
-        if (groundHidden) {
-          // Snap back onto nearest highway artery around player
-          const snapCx = Math.round(vehiclePos.x / (CHUNK_SIZE * 2)) * 2;
-          const snapCz = Math.round(vehiclePos.z / (CHUNK_SIZE * 2)) * 2;
-          if (i % 2 === 0 && snapCx < 2) {
-            c.dirX = 0;
-            c.dirZ = i % 4 < 2 ? 1 : -1;
-            c.x = snapCx * CHUNK_SIZE - c.dirZ * laneMag;
-            c.z = snapCz * CHUNK_SIZE + ((i * 37) % 240) - 120;
-          } else {
-            c.dirX = -1;
-            c.dirZ = 0;
-            c.x = Math.min(0, snapCx * CHUNK_SIZE) - ((i * 29) % 260);
-            c.z = snapCz * CHUNK_SIZE + c.dirX * laneMag;
+        // Hard OBB push-out fallback so an AI car can NEVER overlap the player's motorhome!
+        if (avoidPlayerCarGround) {
+          const dxC = c.x - carPos.x;
+          const dzC = c.z - carPos.z;
+          if (Math.abs(dxC) < 8.5 && Math.abs(dzC) < 8.5) {
+            let localX = dxC * carCosG - dzC * carSinG;
+            let localZ = dxC * carSinG + dzC * carCosG;
+            const halfW = 2.65;
+            const minZ = -3.95;
+            const maxZ = 6.35;
+            if (Math.abs(localX) < halfW && localZ > minZ && localZ < maxZ) {
+              const penX = halfW - Math.abs(localX);
+              const penFront = localZ - minZ;
+              const penRear = maxZ - localZ;
+              const minPenZ = Math.min(penFront, penRear);
+              if (penX <= minPenZ) {
+                localX = (localX >= 0 ? 1 : -1) * halfW;
+              } else if (penFront < penRear) {
+                localZ = minZ;
+              } else {
+                localZ = maxZ;
+              }
+              c.x = carPos.x + localX * carCosG + localZ * carSinG;
+              c.z = carPos.z - localX * carSinG + localZ * carCosG;
+            }
           }
-          c.lastInterX = 99999;
-          c.lastInterZ = 99999;
-          groundHidden = !this.isPointOnDrivableRoad(c.x, c.z);
+        }
+
+        // Prevent AI ground traffic from heading into Moscow Red Square (0,0) or Reptiloid Plaza (0,-4) dead-end stubs
+        const inEarthRedSqApproach =
+          isEarth &&
+          ((Math.abs(c.x) < 22 && c.z > 34 && c.z < 168 && c.dirZ < 0) ||
+            (Math.abs(c.x) < 22 && c.z < -70 && c.z > -168 && c.dirZ > 0) ||
+            (Math.abs(c.z) < 22 && c.x > 54 && c.x < 168 && c.dirX < 0) ||
+            (Math.abs(c.z) < 22 && c.x < -54 && c.x > -168 && c.dirX > 0));
+        const inEarthRepApproach =
+          isEarth &&
+          ((Math.abs(c.x) < 22 && c.z > -1224 && c.z < -1112 && c.dirZ < 0) ||
+            (Math.abs(c.x) < 22 && c.z < -1336 && c.z > -1448 && c.dirZ > 0) ||
+            (Math.abs(c.z + 1280) < 22 && c.x > 56 && c.x < 168 && c.dirX < 0) ||
+            (Math.abs(c.z + 1280) < 22 && c.x < -56 && c.x > -168 && c.dirX > 0));
+
+        let groundHidden =
+          inEarthRedSqApproach || inEarthRepApproach || !this.isPointOnDrivableRoad(c.x, c.z);
+        if (groundHidden) {
+          // Always spawn/relocate off-road or blocked cars onto open ring highways FAR from the player (160m..520m)
+          const baseCx = Math.round(vehiclePos.x / CHUNK_SIZE);
+          const baseCz = Math.round(vehiclePos.z / CHUNK_SIZE);
+          let placed = false;
+          for (let attempt = 0; attempt < 10 && !placed; attempt++) {
+            const ringOffsets = [-2, -1, 1, 2, 0];
+            const ox = ringOffsets[(i + attempt * 3) % ringOffsets.length];
+            const oz = ringOffsets[(i * 2 + attempt * 5 + 1) % ringOffsets.length];
+            const tCx = baseCx + ox;
+            const tCz = baseCz + oz;
+            if (isEarth && tCx === 0 && (tCz === 0 || tCz === -4)) continue;
+            if (isEarth && tCx === -1 && tCz === 1) continue;
+            const zType = getChunkZone(tCx, tCz, earthOpen, this.worldSeed);
+            if (zType === 'beach' || zType === 'ocean') continue;
+            const armsT = getChunkRoadArms(tCx, tCz, this.worldSeed);
+            const useNS = (i + attempt) % 2 === 0 && (armsT.n || armsT.s);
+            let tx = tCx * CHUNK_SIZE;
+            let tz = tCz * CHUNK_SIZE;
+            let ndx = 0;
+            let ndz = 0;
+            if (useNS) {
+              ndz = armsT.s && !armsT.n ? 1 : armsT.n && !armsT.s ? -1 : (i + attempt) % 4 < 2 ? 1 : -1;
+              tx -= ndz * laneMag;
+              tz += (((i * 43 + attempt * 71) % 180) - 90);
+            } else if (armsT.e || armsT.w) {
+              ndx = armsT.e && !armsT.w ? 1 : armsT.w && !armsT.e ? -1 : (i + attempt) % 4 < 2 ? 1 : -1;
+              tz += ndx * laneMag;
+              tx += (((i * 37 + attempt * 61) % 180) - 90);
+            } else {
+              continue;
+            }
+            const distToPlayer = Math.hypot(tx - vehiclePos.x, tz - vehiclePos.z);
+            if (distToPlayer >= 155 && this.isPointOnDrivableRoad(tx, tz)) {
+              c.x = tx;
+              c.z = tz;
+              c.dirX = ndx;
+              c.dirZ = ndz;
+              c.avoidOffset = 0;
+              c.lastInterX = 99999;
+              c.lastInterZ = 99999;
+              placed = true;
+              groundHidden = false;
+            }
+          }
         }
 
         const cy = groundHidden ? 0 : c.dirZ;
@@ -4987,14 +5763,14 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.cityDroneMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 2. Animate Street Pedestrians + Knockdown Physics on Impact + Avoid Parked Motorhome
+    // 2. Animate Street Pedestrians + Knockdown Physics on Impact + Steer Cleanly Around Player Motorhome
     let newlyKnocked = 0;
     const activePeds = Math.floor(biome.pedCount * this.trafficScale);
     const canHitPeds = !insideInterior && !isWalking && vehiclePos.y < 2.2;
     const carSpeed = canHitPeds ? Math.hypot(vehicleVel.x, vehicleVel.z) : 0;
-    const avoidParkedCar = !insideInterior && carPos.y < 2.2 && (carSpeed <= 4.2 || isWalking);
-    const carSin = avoidParkedCar ? Math.sin(carHeading) : 0;
-    const carCos = avoidParkedCar ? Math.cos(carHeading) : 1;
+    const avoidPlayerCarPed = !insideInterior && carPos.y < 2.2 && (carSpeed <= 11.5 || isWalking);
+    const carSin = avoidPlayerCarPed ? Math.sin(carHeading) : 0;
+    const carCos = avoidPlayerCarPed ? Math.cos(carHeading) : 1;
 
     if (vehiclePos.y < 45 && activePeds > 0) {
       this.pedestrianMesh.visible = true;
@@ -5004,7 +5780,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       for (let i = 0; i < activePeds; i++) {
         const p = this.pedestrians[i];
 
-        if (!p.knocked && canHitPeds && carSpeed > 4.2 && !this.isInBeachNoTrafficZone(p.x, p.z)) {
+        if (!p.knocked && canHitPeds && carSpeed > 11.5 && !this.isBlockedForPedestrian(p.x, p.z)) {
           const dx = p.x - vehiclePos.x;
           const dz = p.z - vehiclePos.z;
           if (dx * dx + dz * dz < 5.76) {
@@ -5046,7 +5822,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           }
           _dummy.position.set(p.x, p.y, p.z);
           _dummy.rotation.set(p.rotX, 0, p.rotZ);
-          _dummy.scale.setScalar(this.isInBeachNoTrafficZone(p.x, p.z) ? 0 : p.scale);
+          _dummy.scale.setScalar(this.isBlockedForPedestrian(p.x, p.z) ? 0 : p.scale);
           _dummy.updateMatrix();
           this.pedestrianMesh.setMatrixAt(i, _dummy.matrix);
           continue;
@@ -5067,33 +5843,33 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
           p.x = -40 - ((i * 23) % 340);
         }
 
-        if (avoidParkedCar) {
+        if (avoidPlayerCarPed) {
           const dxC = p.x - carPos.x;
           const dzC = p.z - carPos.z;
-          if (Math.abs(dxC) < 6.4 && Math.abs(dzC) < 6.4) {
+          if (Math.abs(dxC) < 9.5 && Math.abs(dzC) < 9.5) {
             let localX = dxC * carCos - dzC * carSin;
             let localZ = dxC * carSin + dzC * carCos;
-            const halfW = 1.55;
-            const minZ = -3.05;
-            const maxZ = 5.45;
-            if (Math.abs(localX) < halfW + 0.45 && localZ > minZ - 0.55 && localZ < maxZ + 0.55) {
+            const halfW = 1.95;
+            const minZ = -3.35;
+            const maxZ = 5.75;
+            if (Math.abs(localX) < halfW + 1.4 && localZ > minZ - 1.5 && localZ < maxZ + 1.5) {
               const sideSign = localX >= 0 ? 1 : -1;
               if (Math.abs(localX) < halfW && localZ > minZ && localZ < maxZ) {
                 const sidePen = halfW - Math.abs(localX);
                 const frontPen = localZ - minZ;
                 const rearPen = maxZ - localZ;
-                if (frontPen < 0.85 && frontPen <= sidePen + 0.35) {
+                if (frontPen < 1.0 && frontPen <= sidePen + 0.35) {
                   localZ = minZ;
-                  localX += sideSign * p.speed * delta * 1.45;
-                } else if (rearPen < 0.85 && rearPen <= sidePen + 0.35) {
+                  localX += sideSign * p.speed * delta * 2.1;
+                } else if (rearPen < 1.0 && rearPen <= sidePen + 0.35) {
                   localZ = maxZ;
-                  localX += sideSign * p.speed * delta * 1.45;
+                  localX += sideSign * p.speed * delta * 2.1;
                 } else {
                   localX = sideSign * halfW;
-                  localZ += (localZ < 1.2 ? -1 : 1) * p.speed * delta * 1.15;
+                  localZ += (localZ < 1.2 ? -1 : 1) * p.speed * delta * 1.45;
                 }
               } else {
-                localX += sideSign * p.speed * delta * 0.85;
+                localX += sideSign * p.speed * delta * 1.65;
               }
               p.x = carPos.x + localX * carCos + localZ * carSin;
               p.z = carPos.z - localX * carSin + localZ * carCos;
@@ -5113,7 +5889,7 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
         }
 
         const strideBob = Math.abs(Math.sin(elapsed * 6.2 + p.phase)) * 0.09;
-        const sc = this.isInBeachNoTrafficZone(p.x, p.z) ? 0 : p.scale;
+        const sc = this.isBlockedForPedestrian(p.x, p.z) ? 0 : p.scale;
         const o = i * 16;
         pedArr[o] = cy * sc;
         pedArr[o + 1] = 0;
@@ -5135,6 +5911,49 @@ totalEmissiveRadiance += uSkyHorizon * waterFresnel * 0.34;`,
       this.pedestrianMesh.instanceMatrix.needsUpdate = true;
     } else {
       this.pedestrianMesh.visible = false;
+    }
+
+    // 2a. Animate Living City Citizens (Bench Sitters & Street Musicians)
+    const showCitizens = spaceFactor < 0.65 && vehiclePos.y < 140 && this.cityCitizens.length > 0;
+    this.citizenBodyMesh.visible = showCitizens;
+    this.citizenHeadMesh.visible = showCitizens;
+    if (showCitizens) {
+      for (let i = 0; i < this.cityCitizens.length; i++) {
+        const ct = this.cityCitizens[i];
+        const sc = ct.scale;
+        if (ct.mode === 'sit') {
+          const nod = Math.sin(elapsed * 1.8 + ct.phase) * 0.08;
+          _dummy.rotation.order = 'YXZ';
+          _dummy.position.set(ct.x, ct.y + 0.38 * sc, ct.z);
+          _dummy.rotation.set(0.18, ct.yaw, 0);
+          _dummy.scale.set(sc, sc * 0.85, sc);
+          _dummy.updateMatrix();
+          this.citizenBodyMesh.setMatrixAt(i, _dummy.matrix);
+
+          _dummy.position.set(ct.x, ct.y + 0.94 * sc, ct.z);
+          _dummy.rotation.set(nod, ct.yaw + Math.sin(elapsed * 0.9 + ct.phase) * 0.25, 0);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.citizenHeadMesh.setMatrixAt(i, _dummy.matrix);
+        } else {
+          const groove = Math.sin(elapsed * 4.2 + ct.phase) * 0.09;
+          _dummy.rotation.order = 'YXZ';
+          _dummy.position.set(ct.x, ct.y + 0.68 * sc + Math.abs(groove) * 0.35, ct.z);
+          _dummy.rotation.set(groove * 0.5, ct.yaw + groove * 0.9, groove);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.citizenBodyMesh.setMatrixAt(i, _dummy.matrix);
+
+          _dummy.position.set(ct.x, ct.y + 1.44 * sc + Math.abs(groove) * 0.35, ct.z);
+          _dummy.rotation.set(groove * 0.8, ct.yaw, 0);
+          _dummy.scale.setScalar(sc);
+          _dummy.updateMatrix();
+          this.citizenHeadMesh.setMatrixAt(i, _dummy.matrix);
+        }
+      }
+      _dummy.rotation.order = 'XYZ';
+      this.citizenBodyMesh.instanceMatrix.needsUpdate = true;
+      this.citizenHeadMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 2b. Animate Peaceful Beach Visitors (Sunbathers, Shoreline Relaxers, Swimmers)

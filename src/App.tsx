@@ -57,14 +57,25 @@ const INITIAL_SNAPSHOT: SimulationSnapshot = {
   activeQuest: null,
   availableQuests: [],
   nearbyCafeName: null,
+  nearbyCinemaName: null,
   nearbyHotelName: null,
   nearbyObservatoryName: null,
   nearbySerbosName: null,
   nearbySpecialSpot: null,
   nearbyCitySpot: null,
+  thirdPersonView: false,
+  worldPois: [],
   nearbyRooftopClubName: null,
   isOnRooftopClub: false,
   canHoverExitOnRooftop: false,
+  nearbyElevatorName: null,
+  elevatorOptions: [],
+  elevatorModalOpen: false,
+  canExitFromRooftopElevator: false,
+  canRideAquaparkSlide: false,
+  isRidingAquaparkSlide: false,
+  rooftopBinocularsActive: false,
+  canUseRooftopBinoculars: false,
   inWaterZone: false,
   isUnderwater: false,
   underwaterDepthM: 0,
@@ -438,6 +449,34 @@ export default function App() {
     engineRef.current?.interactNearbyCitySpot();
   }, []);
 
+  const handleOpenElevatorMenu = useCallback(() => {
+    hapticTap(12);
+    setSettingsOpen(false);
+    setJournalOpen(false);
+    setCafeOpen(false);
+    engineRef.current?.openElevatorMenu();
+  }, []);
+
+  const handleCloseElevatorMenu = useCallback(() => {
+    hapticTap(8);
+    engineRef.current?.closeElevatorMenu();
+  }, []);
+
+  const handleSelectElevatorFloor = useCallback((target: 'street' | 'aquapark' | 'rooftop') => {
+    hapticTap(14);
+    engineRef.current?.selectElevatorFloor(target);
+  }, []);
+
+  const handleRideAquaparkSlide = useCallback(() => {
+    hapticTap(16);
+    engineRef.current?.rideAquaparkSlide();
+  }, []);
+
+  const handleToggleRooftopBinoculars = useCallback(() => {
+    hapticTap(10);
+    engineRef.current?.toggleRooftopBinoculars();
+  }, []);
+
   const handleToggleCabinWipers = useCallback(() => {
     hapticTap(10);
     engineRef.current?.toggleCabinWipers();
@@ -455,6 +494,21 @@ export default function App() {
   const handleSummonVehicle = useCallback(() => {
     hapticTap(16);
     engineRef.current?.summonVehicleToPlayer();
+  }, []);
+
+  const handleInteractCinema = useCallback(() => {
+    hapticTap(14);
+    engineRef.current?.interactNearbyCinema();
+  }, []);
+
+  const handleToggleThirdPersonView = useCallback(() => {
+    hapticTap(10);
+    engineRef.current?.toggleThirdPersonView();
+  }, []);
+
+  const handleNavigateToPoi = useCallback((name: string, x: number, z: number) => {
+    hapticTap(14);
+    engineRef.current?.navigateAutopilotToPoi(name, x, z);
   }, []);
 
   const handleEnterRvCabin = useCallback(() => {
@@ -1079,7 +1133,15 @@ export default function App() {
         onSetCameraZoom={handleSetCameraZoom}
         onCaptureCameraPhoto={handleCaptureCameraPhoto}
         onSummonVehicle={handleSummonVehicle}
+        onInteractCinema={handleInteractCinema}
+        onToggleThirdPersonView={handleToggleThirdPersonView}
+        onNavigateToPoi={handleNavigateToPoi}
         onInteractCitySpot={handleInteractCitySpot}
+        onOpenElevator={handleOpenElevatorMenu}
+        onCloseElevator={handleCloseElevatorMenu}
+        onSelectElevatorFloor={handleSelectElevatorFloor}
+        onRideAquaparkSlide={handleRideAquaparkSlide}
+        onToggleRooftopBinoculars={handleToggleRooftopBinoculars}
         onToggleEngineIgnition={handleToggleEngineIgnition}
         onUpdateAudioSettings={handleUpdateAudioSettings}
         onToggleAudioMute={handleToggleAudioMute}

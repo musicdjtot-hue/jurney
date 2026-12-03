@@ -28,7 +28,7 @@ function keepOutOfBeachZone(x: number, z: number): { x: number; z: number } {
 
 export interface WorldLandmark {
   id: string;
-  type: 'cafe' | 'hotel' | 'observatory' | 'overlook';
+  type: 'cafe' | 'hotel' | 'observatory' | 'overlook' | 'aquapark' | 'cinema';
   name: string;
   x: number;
   z: number;
@@ -416,7 +416,17 @@ export class QuestManager {
     this.talkSeq++;
 
     const pool: string[] = [];
-    if (interiorMode === 'hotel' && interiorPose === 'lie') {
+    if (interiorMode === 'aquapark' && interiorPose === 'sit') {
+      pool.push(
+        '«Как приятно полежать на шезлонге у тёплого бассейна под стеклянным куполом!»',
+        '«Ещё немного отдохнём — и пойдём снова скатимся с водной горки или поныряем!»',
+      );
+    } else if (interiorMode === 'aquapark') {
+      pool.push(
+        '«Обожаю этот крытый аквапарк! Посмотри, люди плавают, а горка закручена спиралью — давай нырнём поглубже!»',
+        '«Если посмотреть вниз на воду и пойти вперёд — можно поплавать прямо под водой вдвоём!»',
+      );
+    } else if (interiorMode === 'hotel' && interiorPose === 'lie') {
       pool.push(
         '«Так приятно просто лежать рядом, никуда не спешить и смотреть в огромное окно…»',
         `«Интересно, сколько ещё планет вроде ${planetName} ждёт нас там, среди звёзд?»`,
@@ -1122,6 +1132,34 @@ export class QuestManager {
     }
   }
 
+  public onAquaparkVisited(name: string): void {
+    const key = `aquapark_${name}`;
+    if (!this.visitedSpecialSpots.has(key)) {
+      this.visitedSpecialSpots.add(key);
+      this.credits += 75;
+      this.showToast(`Крытый аквапарк «${name}» (+75 ✦)`, 3.5);
+    } else {
+      this.showToast(`Аквапарк «${name}»`, 2.6);
+    }
+    this.setCompanionNote(
+      '«Ура, мы в крытом аквапарке! Давай скатимся с водной горки или поныряем в глубоком бассейне!»',
+      5.4,
+    );
+    if (this.activeQuest?.kind === 'aquapark_visit') {
+      this.completeActiveQuest();
+    }
+  }
+
+  public onAquaparkSlideRode(): void {
+    this.credits += 35;
+    this.showToast('Спуск с водной горки! (+35 ✦)', 3.2);
+    this.setCompanionNote(
+      '«Ух ты, какой весёлый спуск со спиральной горки! Брызги во все стороны!»',
+      4.8,
+    );
+    this.advanceCoupleMoments();
+  }
+
   public onRallyProtesterDispersed(remaining: number, total: number): void {
     if (this.activeQuest?.kind === 'rally_dispersal') {
       this.activeQuest.progressValue = Math.max(0, total - remaining);
@@ -1402,6 +1440,32 @@ export class QuestManager {
         targetZ: q.targetZ ?? pos.z - 240,
         targetName: q.targetName ?? q.title,
         requiresWalk: q.kind === 'rooftop_club',
+      };
+    }
+
+    if (q.kind === 'aquapark_visit') {
+      let tx = q.targetX;
+      let tz = q.targetZ;
+      if (tx === undefined || tz === undefined) {
+        let bestDist = Infinity;
+        for (const lm of landmarks) {
+          if (lm.type !== 'aquapark') continue;
+          const d = Math.hypot(lm.x - pos.x, lm.z - pos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            tx = lm.x;
+            tz = lm.z;
+          }
+        }
+      }
+      return {
+        questId: q.id,
+        kind: q.kind,
+        targetPlanet: q.targetPlanet ?? planetId,
+        targetX: tx ?? 24,
+        targetZ: tz ?? 34,
+        targetName: q.targetName ?? 'Лифт · Аквапарк «Акватория»',
+        requiresWalk: true,
       };
     }
 
@@ -1763,6 +1827,32 @@ export class QuestManager {
       goalValue: 1,
       progressValue: 0,
     }));
+
+    ensureKind('aquapark_visit', () => {
+      let best: WorldLandmark | null = null;
+      let bestDist = Infinity;
+      for (const lm of landmarks) {
+        if (lm.type !== 'aquapark') continue;
+        const d = Math.hypot(lm.x - pos.x, lm.z - pos.z);
+        if (d < bestDist) {
+          bestDist = d;
+          best = lm;
+        }
+      }
+      return {
+        id: `q_${this.questSeq++}`,
+        kind: 'aquapark_visit',
+        title: 'Крытый аквапарк и ныряние',
+        subtitle: 'Зайдите в лифт башни, поднимитесь на 12 этаж в аквапарк, скатитесь с горки и поныряйте!',
+        reward: 240,
+        targetPlanet: planetId,
+        targetX: best ? best.x : Math.round(pos.x / 320) * 320 + 28,
+        targetZ: best ? best.z : Math.round(pos.z / 320) * 320 + 42,
+        targetName: best ? best.name : 'Лифт · Аквапарк «Акватория»',
+        goalValue: 1,
+        progressValue: 0,
+      };
+    });
 
     ensureKind('passenger_transport', () => {
       const pNames = ['Алина', 'Максим', 'Дамир', 'София'];

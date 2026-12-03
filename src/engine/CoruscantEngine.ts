@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AmbientCabinAudio, type AudioFrameInput } from './ambientAudio';
 import { CockpitRig } from './cockpit';
 import { BlondeWalkerRig, type CompanionPose } from './companion';
+import { PlayerWalkerRig } from './playerAvatar';
 import { QuestManager } from './events';
 import { InteriorScene, type InteriorSeatAnchor } from './interior';
 import { VehiclePhysics, type BuildingFootprint } from './physics';
@@ -59,6 +60,7 @@ import {
   type CitySpotInfo,
   type CompanionLocation,
   type ControlInputs,
+  type ElevatorOption,
   type GameplaySettings,
   type InteriorMode,
   type InteriorPose,
@@ -85,6 +87,7 @@ import {
   type VehicleFlightState,
   type WeatherMode,
   type WeatherSetting,
+  type WorldPoiInfo,
 } from '../types/simulation';
 
 const _velVec = new THREE.Vector3();
@@ -102,6 +105,8 @@ const _previewTarget = new THREE.Vector3();
 const _summonStartPos = new THREE.Vector3();
 const _summonTargetPos = new THREE.Vector3();
 const _summonObstacles: BuildingFootprint[] = [];
+const _camProbeLocal = new THREE.Vector3();
+const _camProbeWorld = new THREE.Vector3();
 
 const SEASON_CYCLE: SeasonId[] = ['winter', 'spring', 'summer', 'autumn'];
 const SEASON_LABELS: Record<SeasonId, string> = {
@@ -160,8 +165,18 @@ export class CoruscantEngine {
   private fastFramesStreak = 0;
   private readonly nearbyVehicleObstacles: BuildingFootprint[] = [];
   private readonly canWalkWorld = (wx: number, wz: number) => this.world.canWalkAt(wx, wz);
-  private readonly clampInteriorBounds = (pos: THREE.Vector3) =>
+  private readonly clampInteriorBounds = (pos: THREE.Vector3) => {
     this.interior.clampPlayerPosition(this.interiorMode, pos);
+    if (this.interiorMode === 'aquapark' && this.aquaparkWasDeepSubmerged) {
+      if (pos.x <= 3.85) {
+        pos.x = THREE.MathUtils.clamp(pos.x, -9.35, 2.75);
+        pos.z = THREE.MathUtils.clamp(pos.z, -7.35, 3.95);
+      } else {
+        pos.x = THREE.MathUtils.clamp(pos.x, 4.85, 10.8);
+        pos.z = THREE.MathUtils.clamp(pos.z, -3.15, 3.45);
+      }
+    }
+  };
   private readonly _camWorldPos = new THREE.Vector3();
   private readonly _probeWater: WaterSample = {
     inWater: false,
@@ -173,6 +188,8 @@ export class CoruscantEngine {
   };
   private readonly waterSampleWorld = (wx: number, wz: number, out: WaterSample) =>
     this.world.fillWaterInfoAt(wx, wz, out);
+  private readonly aquaparkWaterSample = (wx: number, wz: number, out: WaterSample) =>
+    this.interior.fillAquaparkWaterInfo(wx, wz, out);
   private readonly isBridgeWorld = (wx: number, wz: number) =>
     this.world.isOverRiverBridge(wx, wz);
   private readonly outdoorPhysicsOpts = {
@@ -184,18 +201,27 @@ export class CoruscantEngine {
     waterSampleFn: this.waterSampleWorld,
     isBridgeFn: this.isBridgeWorld,
   };
-  private readonly interiorPhysicsOpts = {
+  private readonly interiorPhysicsOpts: {
+    holdHands: boolean;
+    freezeWalking: boolean;
+    skipCarCollision: boolean;
+    clampWalkBounds: (pos: THREE.Vector3) => void;
+    engineRunning: boolean;
+    waterSampleFn?: (x: number, z: number, out: WaterSample) => WaterSample;
+  } = {
     holdHands: false,
     freezeWalking: false,
     skipCarCollision: true,
     clampWalkBounds: this.clampInteriorBounds,
     engineRunning: true,
+    waterSampleFn: undefined,
   };
 
   private vehicleGroup = new THREE.Group();
   private walkerGroup = new THREE.Group();
   private cockpit: CockpitRig;
   private walkerCompanion: BlondeWalkerRig;
+  private playerAvatar: PlayerWalkerRig;
   private interior: InteriorScene;
   private sky: SkyAtmosphere;
   private world: CoruscantWorld;
@@ -371,6 +397,12 @@ export class CoruscantEngine {
   private cabinMonitorOpen = false;
   private cabinWipersOn = false;
   private cameraZoom = 1.0;
+  private thirdPersonView = false;
+  private thirdPersonCamDist = 3.05;
+  private customAutopilotTarget: { x: number; z: number; label: string } | null = null;
+  private readonly cachedWorldPois: WorldPoiInfo[] = [];
+  private cinemaCooldown = 0;
+  private attackAnimTimer = 0;
   private vehicleSummon: {
     active: boolean;
     startHeading: number;
@@ -382,6 +414,12 @@ export class CoruscantEngine {
     arcHeight: number;
   } | null = null;
   private citySpotActionCooldown = 0;
+  private aquaparkWasDeepSubmerged = false;
+  private isRidingAquaparkSlide = false;
+  private aquaparkSlideProgress = 0;
+  private elevatorModalOpen = false;
+  private activeElevatorTowerId: string | null = null;
+  private rooftopBinocularsActive = false;
   private engineRunning = true;
   private engineHintCooldown = 0;
   private leftWindowOpen = false;
@@ -524,6 +562,8 @@ export class CoruscantEngine {
     this.cockpit = new CockpitRig(maxAnisotropy, this.isSoftwareGl || this.isLowTierGpu);
     this.walkerCompanion = new BlondeWalkerRig(maxAnisotropy);
     this.walkerCompanion.group.visible = false;
+    this.playerAvatar = new PlayerWalkerRig(maxAnisotropy);
+    this.playerAvatar.group.visible = false;
     this.rpgCombat = new RpgCombatSystem(this.scene);
     this.camera.add(this.rpgCombat.heldWeaponGroup);
     this.postFx = new PostProcessingPipeline(
@@ -603,6 +643,7 @@ export class CoruscantEngine {
     this.scene.add(this.vehicleGroup);
     this.scene.add(this.walkerGroup);
     this.scene.add(this.walkerCompanion.group);
+    this.scene.add(this.playerAvatar.group);
 
     this.physics.forwardSpeed = 14;
 
@@ -683,6 +724,7 @@ export class CoruscantEngine {
       this.companionEquipped.head?.colorHex ?? '#334155',
       this.companionEquipped,
     );
+    this.playerAvatar.applyRpgOutfit(this.playerEquipped);
   }
 
   public toggleWeaponHolstered(): void {
@@ -846,6 +888,8 @@ export class CoruscantEngine {
       this.audio.playPunchHit();
     }
 
+    this.attackAnimTimer = 0.28;
+
     this.camera.getWorldPosition(_camPos);
     this.camera.getWorldDirection(_camForward);
 
@@ -858,8 +902,17 @@ export class CoruscantEngine {
     let exactOrigin = false;
 
     if (activeWeaponKind === 'blaster') {
-      _aimTarget.copy(_camPos).addScaledVector(_camForward, 44);
-      if (this.rpgCombat.getBlasterMuzzleWorldPos(_muzzlePos)) {
+      _aimTarget.copy(_camPos).addScaledVector(_camForward, 46);
+      if (this.thirdPersonView && this.playerAvatar.getBlasterMuzzleWorldPos(_muzzlePos)) {
+        originX = _muzzlePos.x;
+        originY = _muzzlePos.y;
+        originZ = _muzzlePos.z;
+        _boltDir.copy(_aimTarget).sub(_muzzlePos).normalize();
+        dirX = _boltDir.x;
+        dirY = _boltDir.y;
+        dirZ = _boltDir.z;
+        exactOrigin = true;
+      } else if (this.rpgCombat.getBlasterMuzzleWorldPos(_muzzlePos)) {
         originX = _muzzlePos.x;
         originY = _muzzlePos.y;
         originZ = _muzzlePos.z;
@@ -1031,6 +1084,7 @@ export class CoruscantEngine {
     if (questId) {
       this.selectQuest(questId);
     }
+    this.customAutopilotTarget = null;
     if (this.autopilotMode !== 'quest') {
       this.toggleAutopilot();
       return;
@@ -1048,6 +1102,51 @@ export class CoruscantEngine {
       g ? `Автопилот перенаправлен: ${g.targetName}` : 'Автопилот обновлён',
       3.0,
     );
+  }
+
+  public navigateAutopilotToPoi(name: string, x: number, z: number): void {
+    if (this.interiorMode !== 'none') {
+      this.quests.showToast('Выйдите на улицу, чтобы включить автопилот к месту', 2.8);
+      return;
+    }
+    if (this.isInRvCabin) {
+      this.returnToDriverSeat();
+    }
+    if (this.physics.isWalking) {
+      const distCar = this.physics.walkerPos.distanceTo(this.physics.position);
+      if (distCar > 16 || this.physics.activeFloorY > 5) {
+        const wx = this.physics.walkerPos.x;
+        const wz = this.physics.walkerPos.z;
+        const wh = this.physics.walkerHeading;
+        const candX = wx - Math.sin(wh + 0.5) * 5.2;
+        const candZ = wz - Math.cos(wh + 0.5) * 5.2;
+        this.world.fillBuildingsNear(candX, candZ, 34, _summonObstacles);
+        const safe = getSafeSpawnCoords(candX, candZ, _summonObstacles);
+        this.physics.position.set(safe.x, 0, safe.z);
+        this.physics.heading = wh;
+        this.physics.forwardSpeed = 0;
+        this.physics.verticalSpeed = 0;
+        this.physics.flightState = 'road';
+      }
+      this.enterVehicle();
+      if (this.physics.isWalking) {
+        this.quests.showToast('Сначала вернитесь в машину для автопилота', 2.6);
+        return;
+      }
+    }
+    if (!this.engineRunning) {
+      this.engineRunning = true;
+      this.audio.playEngineIgnition(true);
+    }
+    this.alignAutopilotRoadDir();
+    this.customAutopilotTarget = { x, z, label: name };
+    this.autopilotMode = 'quest';
+    this.autopilotActive = true;
+    this.autopilotArrivingStop = false;
+    this.autopilotQuestId = null;
+    this.autopilotStuckTimer = 0;
+    this.autopilotAvoidTimer = 0;
+    this.quests.showToast(`Автопилот · курс на «${name}»`, 3.2);
   }
 
   private alignAutopilotRoadDir(): void {
@@ -1082,6 +1181,7 @@ export class CoruscantEngine {
   }
 
   public toggleCruiseAutopilot(): void {
+    this.customAutopilotTarget = null;
     if (this.interiorMode !== 'none' || this.physics.isWalking) {
       this.autopilotMode = 'off';
       this.autopilotActive = false;
@@ -1118,6 +1218,7 @@ export class CoruscantEngine {
   }
 
   public toggleAutopilot(): void {
+    this.customAutopilotTarget = null;
     if (this.interiorMode !== 'none' || this.physics.isWalking) {
       this.autopilotMode = 'off';
       this.autopilotActive = false;
@@ -1232,7 +1333,53 @@ export class CoruscantEngine {
   }
 
   public setCameraZoom(zoom: number): void {
-    this.cameraZoom = THREE.MathUtils.clamp(zoom, 1.0, 4.5);
+    this.cameraZoom = THREE.MathUtils.clamp(zoom, 1.0, 12.0);
+  }
+
+  public toggleThirdPersonView(): void {
+    this.thirdPersonView = !this.thirdPersonView;
+    this.audio.playDoorLatch(this.thirdPersonView);
+    this.quests.showToast(
+      this.thirdPersonView
+        ? 'Вид от 3-го лица включён (когда вы пешком)'
+        : 'Вид от 1-го лица включён',
+      2.6,
+    );
+  }
+
+  public interactNearbyCinema(): boolean {
+    if (
+      this.cinemaCooldown > 0 ||
+      this.interiorMode !== 'none' ||
+      this.physics.flightState === 'space' ||
+      this.physics.flightState === 'orbit' ||
+      this.physics.position.y >= 8
+    ) {
+      return false;
+    }
+    const refPos = this.physics.isWalking ? this.physics.walkerPos : this.physics.position;
+    const hit = this.world.getNearestCinema(refPos.x, refPos.z);
+    const speedKmh = Math.abs(this.physics.forwardSpeed) * 3.6;
+    if (!hit || hit.distance > 34 || (!this.physics.isWalking && speedKmh >= 34)) {
+      return false;
+    }
+    this.cinemaCooldown = 10.0;
+    const stats = computeRpgStats(this.playerEquipped, this.companionEquipped);
+    this.rpgHp = Math.min(stats.maxHp, this.rpgHp + 35);
+    this.quests.credits += 45;
+    this.audio.playChime('coffee');
+    this.quests.showToast(
+      `Кинотеатр «${hit.landmark.name}»: посмотрели 3D-сеанс с попкорном! (+45 ✦, +35 HP)`,
+      4.2,
+    );
+    if (this.hasCompanion) {
+      this.quests.setCompanionNote(
+        '«Какой классный фильм в 3D! А солёный попкорн просто супер — давай ещё куда-нибудь заедем!»',
+        5.0,
+      );
+    }
+    this.saveGame(false);
+    return true;
   }
 
   public captureCameraPhoto(): string | null {
@@ -1696,16 +1843,26 @@ export class CoruscantEngine {
     if (side === 'left') {
       this.leftWindowOpen = !this.leftWindowOpen;
       this.audio.playWindowSlide(this.leftWindowOpen);
+      if (this.leftWindowOpen) {
+        this.roadsideCooldown = Math.min(this.roadsideCooldown, 1.4);
+      }
       this.quests.showToast(
-        this.leftWindowOpen ? 'Левое окно открыто · Слышен город и ветер' : 'Левое окно закрыто · Тишина в салоне',
-        2.4,
+        this.leftWindowOpen
+          ? 'Левое окно открыто · Прохожие могут подойти к вам'
+          : 'Левое окно закрыто · Тишина в салоне',
+        2.6,
       );
     } else {
       this.rightWindowOpen = !this.rightWindowOpen;
       this.audio.playWindowSlide(this.rightWindowOpen);
+      if (this.rightWindowOpen) {
+        this.roadsideCooldown = Math.min(this.roadsideCooldown, 1.4);
+      }
       this.quests.showToast(
-        this.rightWindowOpen ? 'Правое окно открыто · Слышен город и ветер' : 'Правое окно закрыто · Тишина в салоне',
-        2.4,
+        this.rightWindowOpen
+          ? 'Правое окно открыто · Прохожие могут подойти к вам'
+          : 'Правое окно закрыто · Тишина в салоне',
+        2.6,
       );
     }
   }
@@ -1776,6 +1933,226 @@ export class CoruscantEngine {
     return true;
   }
 
+  public openElevatorMenu(): boolean {
+    if (this.physics.flightState === 'space' || this.physics.flightState === 'orbit') {
+      return false;
+    }
+    if (this.interiorMode === 'aquapark') {
+      if (!this.interior.isNearAquaparkElevator(this.physics.walkerPos.x, this.physics.walkerPos.z)) {
+        this.quests.showToast('Подойдите к лифту у выхода аквапарка', 2.4);
+        return false;
+      }
+      this.elevatorModalOpen = true;
+      return true;
+    }
+    if (this.interiorMode !== 'none') return false;
+    if (this.physics.isWalking && this.physics.activeFloorY > 5) {
+      const walkClub = this.world.getRooftopClubUnder(
+        this.physics.walkerPos.x,
+        this.physics.walkerPos.z,
+        this.physics.walkerPos.y,
+        6,
+      );
+      if (!walkClub) return false;
+      const elPos = this.world.getRooftopElevatorWorldPos(walkClub);
+      if (Math.hypot(this.physics.walkerPos.x - elPos.x, this.physics.walkerPos.z - elPos.z) > 4.6) {
+        this.quests.showToast('Подойдите к кабине лифта на крыше', 2.4);
+        return false;
+      }
+      const nearestTower = this.world.getNearestElevatorTower(walkClub.x, walkClub.z);
+      if (nearestTower) {
+        this.activeElevatorTowerId = nearestTower.tower.id;
+      }
+      this.rooftopBinocularsActive = false;
+      this.elevatorModalOpen = true;
+      return true;
+    }
+
+    const refPos = this.physics.isWalking ? this.physics.walkerPos : this.physics.position;
+    if (refPos.y >= 8) return false;
+    const hit = this.world.getNearestElevatorTower(refPos.x, refPos.z);
+    const speedKmh = Math.abs(this.physics.forwardSpeed) * 3.6;
+    if (!hit || hit.distance > 16 || (!this.physics.isWalking && speedKmh >= 18)) {
+      return false;
+    }
+    this.activeElevatorTowerId = hit.tower.id;
+    this.elevatorModalOpen = true;
+    return true;
+  }
+
+  public closeElevatorMenu(): void {
+    this.elevatorModalOpen = false;
+  }
+
+  public selectElevatorFloor(target: 'street' | 'aquapark' | 'rooftop'): void {
+    this.elevatorModalOpen = false;
+    this.rooftopBinocularsActive = false;
+    this.isRidingAquaparkSlide = false;
+    const refPos =
+      this.interiorMode !== 'none'
+        ? this.savedOutdoorWalkPos
+        : this.physics.isWalking
+          ? this.physics.walkerPos
+          : this.physics.position;
+    const tower =
+      (this.activeElevatorTowerId ? this.world.getElevatorTowerById(this.activeElevatorTowerId) : null) ??
+      this.world.getNearestElevatorTower(refPos.x, refPos.z)?.tower ??
+      null;
+    if (!tower) return;
+    this.activeElevatorTowerId = tower.id;
+
+    if (target === 'street') {
+      if (this.interiorMode === 'aquapark') {
+        this.savedOutdoorWalkPos.set(tower.x, 0, tower.z);
+        this.savedOutdoorCompanionPos.set(tower.x + 1.1, 0, tower.z + 0.5);
+        this.exitInterior();
+        return;
+      }
+      if (this.physics.isWalking && this.physics.activeFloorY > 5) {
+        this.physics.walkClampRect = null;
+        this.physics.activeFloorY = 0;
+        this.physics.isSwimming = false;
+        this.physics.isUnderwater = false;
+        this.physics.companionIsSwimming = false;
+        this.physics.walkerPos.set(tower.x, 0, tower.z);
+        this.physics.walkerPitch = 0;
+        this.physics.companionPos.set(tower.x + 1.0, 0, tower.z + 0.5);
+        this.physics.companionMoveSpeed = 0;
+        this.walkerGroup.position.copy(this.physics.walkerPos);
+        this.walkerGroup.rotation.set(0, this.physics.walkerHeading, 0);
+        this.camera.position.set(0, 1.66, 0);
+        this.camera.rotation.set(0, 0, 0);
+        this.walkerGroup.add(this.camera);
+        this.lookYaw = 0;
+        this.lookPitch = 0;
+        this.targetLookYaw = 0;
+        this.targetLookPitch = 0;
+        this.audio.playDoorLatch(false);
+        this.quests.showToast('Лифт · 1 этаж (Улица)', 2.4);
+      }
+      return;
+    }
+
+    if (target === 'aquapark') {
+      if (this.interiorMode === 'aquapark') {
+        this.quests.showToast('Вы уже на 12 этаже · Крытый аквапарк', 2.2);
+        return;
+      }
+      if (this.interiorMode !== 'none') {
+        this.interior.setMode('none');
+        this.interiorMode = 'none';
+      }
+      if (this.physics.isWalking && this.physics.activeFloorY > 5) {
+        this.physics.walkClampRect = null;
+        this.physics.activeFloorY = 0;
+        this.physics.walkerPos.set(tower.x, 0, tower.z);
+        this.physics.companionPos.set(tower.x + 1.1, 0, tower.z + 0.5);
+      }
+      this.enterInterior('aquapark', tower.aquaparkName);
+      this.audio.playDoorLatch(false);
+      this.quests.onAquaparkVisited(tower.aquaparkName);
+      this.saveGame(false);
+      return;
+    }
+
+    if (target === 'rooftop') {
+      if (this.interiorMode !== 'none') {
+        this.interior.setMode('none');
+        this.interiorMode = 'none';
+        this.interiorPose = 'stand';
+        this.interiorLabel = null;
+        this.activeSeat = null;
+        this.enteredFromCar = false;
+        this.interiorPhysicsOpts.waterSampleFn = undefined;
+      }
+      if (!this.physics.isWalking) {
+        if (!this.physics.exitVehicle({ floorY: 0 })) return;
+      }
+      this.autopilotMode = 'off';
+      this.autopilotActive = false;
+      this.isInRvCabin = false;
+      this.rvCustomizing = false;
+      this.roadsideChat = null;
+      this.rpgCombat.setRoadsideNpc(false);
+      this.physics.isSwimming = false;
+      this.physics.isUnderwater = false;
+      this.physics.companionIsSwimming = false;
+
+      const elPos = this.world.getRooftopElevatorWorldPos(tower.club);
+      this.physics.activeFloorY = tower.club.y;
+      this.physics.walkClampRect = {
+        x: tower.club.x,
+        z: tower.club.z,
+        halfW: tower.club.halfW,
+        halfD: tower.club.halfD,
+      };
+      this.physics.walkerPos.set(elPos.x, elPos.y, elPos.z);
+      this.physics.walkerHeading = Math.PI * 0.25;
+      this.physics.walkerPitch = 0;
+      this.physics.companionPos.set(elPos.x - 1.2, elPos.y, elPos.z + 1.0);
+      this.physics.companionHeading = Math.PI * 0.25;
+      this.physics.companionMoveSpeed = 0;
+      this.walkerGroup.position.copy(this.physics.walkerPos);
+      this.walkerGroup.rotation.set(0, this.physics.walkerHeading, 0);
+      this.camera.position.set(0, 1.66, 0);
+      this.camera.rotation.set(0, 0, 0);
+      this.walkerGroup.add(this.camera);
+      this.lookYaw = 0;
+      this.lookPitch = 0;
+      this.targetLookYaw = 0;
+      this.targetLookPitch = 0;
+      this.lookStickX = 0;
+      this.lookStickY = 0;
+      this.audio.playDoorLatch(false);
+      this.quests.onRooftopClubVisited(tower.rooftopName);
+      this.quests.showToast(`Лифт · 35 этаж: ${tower.rooftopName}`, 3.2);
+      this.saveGame(false);
+    }
+  }
+
+  public rideAquaparkSlide(): boolean {
+    if (
+      this.interiorMode !== 'aquapark' ||
+      this.interiorPose !== 'stand' ||
+      this.isRidingAquaparkSlide ||
+      !this.interior.isNearAquaparkSlide(this.physics.walkerPos.x, this.physics.walkerPos.z)
+    ) {
+      return false;
+    }
+    this.isRidingAquaparkSlide = true;
+    this.aquaparkSlideProgress = 0;
+    this.audio.playBoostWhoosh();
+    this.quests.showToast('Поехали с водной горки!', 2.5);
+    return true;
+  }
+
+  public toggleRooftopBinoculars(): void {
+    if (this.interiorMode !== 'none' || !this.physics.isWalking || this.physics.activeFloorY <= 5) {
+      this.rooftopBinocularsActive = false;
+      return;
+    }
+    const walkClub = this.world.getRooftopClubUnder(
+      this.physics.walkerPos.x,
+      this.physics.walkerPos.z,
+      this.physics.walkerPos.y,
+      6,
+    );
+    if (!walkClub) {
+      this.rooftopBinocularsActive = false;
+      return;
+    }
+    const bPos = this.world.getRooftopBinocularsWorldPos(walkClub);
+    if (Math.hypot(this.physics.walkerPos.x - bPos.x, this.physics.walkerPos.z - bPos.z) > 4.2) {
+      this.rooftopBinocularsActive = false;
+      this.quests.showToast('Подойдите ближе к панорамному биноклю на краю крыши', 2.4);
+      return;
+    }
+    this.rooftopBinocularsActive = !this.rooftopBinocularsActive;
+    if (this.rooftopBinocularsActive) {
+      this.quests.showToast('Бинокль 3.2× · Осмотрите панораму города!', 2.6);
+    }
+  }
+
   public interactNearbyCitySpot(): boolean {
     if (
       this.citySpotActionCooldown > 0 ||
@@ -1825,12 +2202,27 @@ export class CoruscantEngine {
       if (this.hasCompanion) {
         this.quests.setCompanionNote('«Ого, вот это теории заговора в уличном терминале… Весело тут у них!»', 4.8);
       }
+    } else if (spot.kind === 'street_musician') {
+      this.quests.credits += 12;
+      this.physics.triggerBoost();
+      this.audio.playChime('coffee');
+      this.quests.showToast(`${spot.name}: живая музыка заряжает квартал! (+12 ✦)`, 4.2);
+      if (this.hasCompanion) {
+        this.quests.setCompanionNote('«Какая атмосферная уличная музыка! Хочется танцевать прямо на площади».', 4.6);
+      }
+    } else if (spot.kind === 'observation_deck') {
+      this.quests.credits += 10;
+      this.audio.playHealChime();
+      this.quests.showToast(`${spot.name}: панорама города и кварталов как на ладони! (+10 ✦)`, 4.2);
+      if (this.hasCompanion) {
+        this.quests.setCompanionNote('«Какой потрясающий вид на улицы! А давай ещё поднимемся на лифте в небоскрёб?»', 4.6);
+      }
     } else {
       const rumors = [
         '«Тсс! Слыхал? Птицы на набережной — сплошные камеры, не смотри им в глаза!»',
         '«Не верь официалам! Вчера сам видел, как облака в небе вручную подкрутили».',
         '«Люблю этот город: то световые мечи находят, то кофейня работает круглосуточно!»',
-        '«Если устанешь от суеты — езжай на пляж, там всегда лето и ни одной машины!»',
+        '«Если устанешь от суеты — езжай на пляж или поднимись на лифте в крытый аквапарк!»',
       ];
       const line = rumors[Math.floor(Math.random() * rumors.length)];
       this.quests.credits += 10;
@@ -1972,6 +2364,8 @@ export class CoruscantEngine {
     this.autopilotActive = false;
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
+    this.customAutopilotTarget = null;
+    this.thirdPersonView = false;
     this.isInRvCabin = false;
     this.rvCustomizing = false;
     this.rvPose = 'stand';
@@ -1999,6 +2393,12 @@ export class CoruscantEngine {
     this.cabinWipersOn = false;
     this.cameraZoom = 1.0;
     this.vehicleSummon = null;
+    this.isRidingAquaparkSlide = false;
+    this.aquaparkSlideProgress = 0;
+    this.elevatorModalOpen = false;
+    this.activeElevatorTowerId = null;
+    this.rooftopBinocularsActive = false;
+    this.interiorPhysicsOpts.waterSampleFn = undefined;
     this.engineRunning = true;
     this.leftWindowOpen = false;
     this.rightWindowOpen = false;
@@ -2060,6 +2460,7 @@ export class CoruscantEngine {
     this.autopilotActive = false;
     this.autopilotArrivingStop = false;
     this.autopilotStatusText = null;
+    this.customAutopilotTarget = null;
     this.isInRvCabin = false;
     this.rvCustomizing = false;
     this.rvPose = 'stand';
@@ -2085,6 +2486,12 @@ export class CoruscantEngine {
     this.cabinMonitorOpen = Boolean(save.cabinMonitorOpen);
     this.cabinWipersOn = Boolean(save.cabinWipersOn);
     this.vehicleSummon = null;
+    this.isRidingAquaparkSlide = false;
+    this.aquaparkSlideProgress = 0;
+    this.elevatorModalOpen = false;
+    this.activeElevatorTowerId = null;
+    this.rooftopBinocularsActive = false;
+    this.interiorPhysicsOpts.waterSampleFn = undefined;
     this.engineRunning = save.engineRunning ?? true;
     this.rvLightsOn = save.rvLightsOn ?? true;
     this.rvTvOn = Boolean(save.rvTvOn);
@@ -2624,11 +3031,14 @@ export class CoruscantEngine {
     this.startQuestAutopilot();
   }
 
-  private enterInterior(mode: 'cafe' | 'hotel' | 'observatory' | 'serbos', label: string): void {
+  private enterInterior(mode: Exclude<InteriorMode, 'none'>, label: string): void {
     this.autopilotMode = 'off';
     this.autopilotActive = false;
     this.isInRvCabin = false;
     this.rvCustomizing = false;
+    this.rooftopBinocularsActive = false;
+    this.elevatorModalOpen = false;
+    this.isRidingAquaparkSlide = false;
     if (!this.physics.isWalking) {
       if (!this.physics.exitVehicle()) return;
       this.enteredFromCar = true;
@@ -2646,8 +3056,13 @@ export class CoruscantEngine {
     this.interiorPose = 'stand';
     this.interiorLabel = label;
     this.activeSeat = null;
+    this.interiorPhysicsOpts.waterSampleFn =
+      mode === 'aquapark' ? this.aquaparkWaterSample : undefined;
     this.interior.setMode(mode);
 
+    this.physics.isSwimming = false;
+    this.physics.isUnderwater = false;
+    this.physics.companionIsSwimming = false;
     this.physics.walkerPos.copy(spawn.playerPos);
     this.physics.walkerHeading = spawn.heading;
     this.physics.walkerPitch = 0;
@@ -2680,6 +3095,14 @@ export class CoruscantEngine {
       if (this.hasCompanion) {
         this.quests.setCompanionNote('«Какой красивый купол и живая голограмма галактики! Посидим на скамье?»', 4.8);
       }
+    } else if (mode === 'aquapark') {
+      this.quests.showToast(`Крытый аквапарк · ${label}`, 3.2);
+      if (this.hasCompanion) {
+        this.quests.setCompanionNote(
+          '«Ух ты, какой огромный аквапарк! Пойдём нырять в глубокий бассейн или скатимся с горки!»',
+          5.2,
+        );
+      }
     } else {
       this.quests.showToast(`Номер отеля · ${label}`, 3.0);
       if (this.hasCompanion) {
@@ -2695,6 +3118,13 @@ export class CoruscantEngine {
     this.interiorPose = 'stand';
     this.interiorLabel = null;
     this.activeSeat = null;
+    this.isRidingAquaparkSlide = false;
+    this.aquaparkSlideProgress = 0;
+    this.elevatorModalOpen = false;
+    this.interiorPhysicsOpts.waterSampleFn = undefined;
+    this.physics.isSwimming = false;
+    this.physics.isUnderwater = false;
+    this.physics.companionIsSwimming = false;
     this.serbosCoffeeServed = false;
     this.serbosDialogLine = null;
     this.serbosDialogTimer = 0;
@@ -3337,6 +3767,8 @@ export class CoruscantEngine {
     }
 
     if (this.citySpotActionCooldown > 0) this.citySpotActionCooldown = Math.max(0, this.citySpotActionCooldown - delta);
+    if (this.cinemaCooldown > 0) this.cinemaCooldown = Math.max(0, this.cinemaCooldown - delta);
+    if (this.attackAnimTimer > 0) this.attackAnimTimer = Math.max(0, this.attackAnimTimer - delta);
     if (this.gopnikCooldown > 0) this.gopnikCooldown = Math.max(0, this.gopnikCooldown - delta);
     if (this.healCooldown > 0) this.healCooldown = Math.max(0, this.healCooldown - delta);
     if (this.policeCooldown > 0) this.policeCooldown = Math.max(0, this.policeCooldown - delta);
@@ -3785,6 +4217,7 @@ export class CoruscantEngine {
         this.autopilotActive = false;
         this.autopilotArrivingStop = false;
         this.autopilotStatusText = null;
+        this.customAutopilotTarget = null;
         if (manualDriverInput) {
           this.quests.showToast(
             wasCruise ? 'Круиз передал управление вам' : 'Автопилот передал управление вам',
@@ -3850,8 +4283,13 @@ export class CoruscantEngine {
         );
 
     if (insideInterior) {
+      this.aquaparkWasDeepSubmerged =
+        this.interiorMode === 'aquapark' && this.physics.walkerPos.y < -0.55;
+      this.interiorPhysicsOpts.waterSampleFn =
+        this.interiorMode === 'aquapark' ? this.aquaparkWaterSample : undefined;
       this.interiorPhysicsOpts.holdHands = this.quests.holdHands && this.hasCompanion;
-      this.interiorPhysicsOpts.freezeWalking = this.interiorPose !== 'stand';
+      this.interiorPhysicsOpts.freezeWalking =
+        this.interiorPose !== 'stand' || this.isRidingAquaparkSlide;
       this.interiorPhysicsOpts.engineRunning = this.engineRunning;
       this.physics.update(
         delta,
@@ -3862,7 +4300,46 @@ export class CoruscantEngine {
         undefined,
         this.interiorPhysicsOpts,
       );
+      if (this.isRidingAquaparkSlide && this.interiorMode === 'aquapark') {
+        const slideCurve = this.interior.getAquaparkWaterSlideCurve();
+        if (slideCurve) {
+          this.aquaparkSlideProgress += delta / 3.1;
+          const t = Math.min(1, this.aquaparkSlideProgress);
+          const pt = slideCurve.getPointAt(t);
+          const tan = slideCurve.getTangentAt(t);
+          this.physics.walkerPos.set(pt.x, pt.y - 0.88, pt.z);
+          this.physics.walkerHeading = Math.atan2(-tan.x, -tan.z);
+          this.physics.walkerPitch = THREE.MathUtils.clamp(
+            Math.asin(THREE.MathUtils.clamp(tan.y, -0.7, 0.7)) * 0.55,
+            -0.42,
+            0.35,
+          );
+          const ct = Math.max(0, t - 0.14);
+          const cpt = slideCurve.getPointAt(ct);
+          const ctan = slideCurve.getTangentAt(ct);
+          this.physics.companionPos.set(cpt.x, cpt.y - 0.98, cpt.z);
+          this.physics.companionHeading = Math.atan2(-ctan.x, -ctan.z);
+          this.physics.companionMoveSpeed = 3.6;
+          this.physics.companionIsSwimming = t > 0.85;
+          if (this.aquaparkSlideProgress >= 1) {
+            this.isRidingAquaparkSlide = false;
+            this.aquaparkSlideProgress = 0;
+            this.physics.walkerPos.set(7.4, -1.18, 1.8);
+            this.physics.walkerPitch = 0;
+            this.physics.isSwimming = true;
+            this.physics.companionPos.set(8.6, -1.18, 2.0);
+            this.physics.companionIsSwimming = true;
+            this.audio.playChime('coffee');
+            this.quests.onAquaparkSlideRode();
+          }
+        } else {
+          this.isRidingAquaparkSlide = false;
+        }
+      }
     } else {
+      this.aquaparkWasDeepSubmerged = false;
+      this.isRidingAquaparkSlide = false;
+      this.interiorPhysicsOpts.waterSampleFn = undefined;
       this.outdoorPhysicsOpts.holdHands = this.quests.holdHands && this.hasCompanion;
       this.outdoorPhysicsOpts.engineRunning = this.engineRunning;
       this.outdoorPhysicsOpts.offRoad =
@@ -4013,6 +4490,73 @@ export class CoruscantEngine {
         this.camera.rotation.order = 'YXZ';
         this.camera.rotation.y = this.lookYaw;
         this.camera.rotation.x = this.lookPitch;
+      } else if (this.thirdPersonView && !this.rooftopBinocularsActive) {
+        this.walkerGroup.position.copy(this.physics.walkerPos);
+        this.walkerGroup.rotation.order = 'YXZ';
+        this.walkerGroup.rotation.y = this.physics.walkerHeading;
+        this.walkerGroup.rotation.x = 0;
+        this.walkerGroup.rotation.z = 0;
+        this.walkerGroup.updateMatrixWorld(true);
+
+        const baseBoom = insideInterior ? 2.15 : 3.05;
+        const p = THREE.MathUtils.clamp(this.physics.walkerPitch, -0.78, 0.88);
+        const shoulderX = 0.34;
+        const rawLocalY = 1.48 - Math.sin(p) * baseBoom;
+        const rawLocalZ = Math.cos(p) * baseBoom;
+
+        let safeFraction = 1.0;
+        for (let step = 1.0; step >= 0.35; step -= 0.13) {
+          _camProbeLocal.set(shoulderX * step, Math.max(0.36, 1.48 - Math.sin(p) * baseBoom * step), rawLocalZ * step);
+          _camProbeWorld.copy(_camProbeLocal).applyMatrix4(this.walkerGroup.matrixWorld);
+          let blocked = false;
+          if (!insideInterior && this.physics.activeFloorY <= 5) {
+            for (let oi = 0; oi < physicsObstacles.length; oi++) {
+              const b = physicsObstacles[oi];
+              if (
+                Math.abs(_camProbeWorld.x - b.x) < b.halfW + 0.55 &&
+                Math.abs(_camProbeWorld.z - b.z) < b.halfD + 0.55 &&
+                _camProbeWorld.y < b.height + 0.4
+              ) {
+                blocked = true;
+                break;
+              }
+            }
+          }
+          if (!blocked && this.physics.walkClampRect) {
+            const r = this.physics.walkClampRect;
+            if (
+              Math.abs(_camProbeWorld.x - r.x) > r.halfW - 0.35 ||
+              Math.abs(_camProbeWorld.z - r.z) > r.halfD - 0.35
+            ) {
+              blocked = true;
+            }
+          }
+          if (!blocked && insideInterior) {
+            const beforeX = _camProbeWorld.x;
+            const beforeZ = _camProbeWorld.z;
+            this.interior.clampPlayerPosition(this.interiorMode, _camProbeWorld);
+            if (Math.hypot(_camProbeWorld.x - beforeX, _camProbeWorld.z - beforeZ) > 0.08) {
+              blocked = true;
+            }
+          }
+          if (!blocked) {
+            safeFraction = step;
+            break;
+          }
+          safeFraction = step;
+        }
+
+        const targetDist = baseBoom * safeFraction;
+        this.thirdPersonCamDist = THREE.MathUtils.damp(this.thirdPersonCamDist, targetDist, 14, delta);
+        const effScale = this.thirdPersonCamDist / baseBoom;
+        const finalLocalX = shoulderX * effScale;
+        const finalLocalY = Math.max(0.38, rawLocalY * effScale + 1.48 * (1 - effScale));
+        const finalLocalZ = rawLocalZ * effScale;
+
+        this.camera.position.set(finalLocalX, finalLocalY, finalLocalZ);
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.y = 0.025;
+        this.camera.rotation.x = p * 0.92;
       } else {
         this.walkerGroup.position.copy(this.physics.walkerPos);
         this.walkerGroup.rotation.order = 'YXZ';
@@ -4122,7 +4666,7 @@ export class CoruscantEngine {
         ? 'lie'
         : insideInterior && this.interiorPose === 'sit'
           ? 'sit'
-          : !insideInterior && this.physics.companionIsSwimming
+          : (!insideInterior || this.interiorMode === 'aquapark') && this.physics.companionIsSwimming
             ? 'swim'
             : 'walk';
 
@@ -4188,6 +4732,11 @@ export class CoruscantEngine {
       }
     }
 
+    const companionUnderwater =
+      companionPose === 'swim' &&
+      (this.physics.isUnderwater ||
+        this.physics.companionPos.y < (this.interiorMode === 'aquapark' ? -1.45 : WATER_SURFACE_Y - 1.45));
+
     this.walkerCompanion.setLightsaberColor(
       this.companionEquipped.weapon?.colorHex ?? '#38bdf8',
     );
@@ -4200,7 +4749,52 @@ export class CoruscantEngine {
       isWalking && this.hasCompanion,
       companionPose,
       companionDefending,
+      companionUnderwater,
     );
+
+    const showPlayerAvatar =
+      isWalking &&
+      !inSpaceView &&
+      this.thirdPersonView &&
+      !this.rooftopBinocularsActive &&
+      (!insideInterior || this.interiorPose === 'stand');
+    if (showPlayerAvatar) {
+      this.rpgCombat.heldWeaponGroup.visible = false;
+    }
+    this.playerAvatar.group.position.copy(this.physics.walkerPos);
+    this.playerAvatar.group.rotation.y = this.physics.walkerHeading;
+    this.playerAvatar.update(
+      elapsed,
+      delta,
+      Math.abs(this.physics.forwardSpeed),
+      showPlayerAvatar,
+      this.physics.isSwimming ? 'swim' : 'walk',
+      this.physics.isUnderwater,
+      this.attackAnimTimer / 0.28,
+      playerStats.weaponKind,
+      this.weaponHolstered,
+      this.physics.walkerPitch,
+    );
+
+    const walkClubPre =
+      !insideInterior && !inSpaceView && isWalking && this.physics.activeFloorY > 5
+        ? this.world.getRooftopClubUnder(
+            this.physics.walkerPos.x,
+            this.physics.walkerPos.z,
+            this.physics.walkerPos.y,
+            6,
+          )
+        : null;
+    if (this.rooftopBinocularsActive) {
+      if (!walkClubPre) {
+        this.rooftopBinocularsActive = false;
+      } else {
+        const bPos = this.world.getRooftopBinocularsWorldPos(walkClubPre);
+        if (Math.hypot(this.physics.walkerPos.x - bPos.x, this.physics.walkerPos.z - bPos.z) > 4.2) {
+          this.rooftopBinocularsActive = false;
+        }
+      }
+    }
 
     const speedKmh = insideInterior ? 0 : Math.abs(this.physics.forwardSpeed) * 3.6;
     const baseFov = isWalking
@@ -4208,12 +4802,15 @@ export class CoruscantEngine {
       : inSpaceView
         ? 68 + THREE.MathUtils.clamp(speedKmh / 900, 0, 1) * 14
         : 63 + THREE.MathUtils.clamp(speedKmh / 280, 0, 1) * 12;
-    const targetFov = THREE.MathUtils.clamp(baseFov / THREE.MathUtils.clamp(this.cameraZoom, 1.0, 4.5), 14, 90);
+    const effectiveZoom = this.rooftopBinocularsActive
+      ? Math.max(this.cameraZoom, 3.2)
+      : this.cameraZoom;
+    const targetFov = THREE.MathUtils.clamp(baseFov / THREE.MathUtils.clamp(effectiveZoom, 1.0, 12.0), 5.5, 90);
     const targetFar = inSpaceView || this.physics.spaceFactor > 0.05 ? 8000 : 2800;
     const fovDiff = Math.abs(this.camera.fov - targetFov);
     const farDiff = Math.abs(this.camera.far - targetFar);
     if (fovDiff > 0.05 || farDiff > 10) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, this.cameraZoom > 1.02 ? 12 : 4, delta);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, effectiveZoom > 1.02 ? 12 : 4, delta);
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
     }
@@ -4226,14 +4823,18 @@ export class CoruscantEngine {
 
     this.camera.getWorldPosition(this._camWorldPos);
     const camWater =
-      !insideInterior && !inSpaceView
-        ? this.world.fillWaterInfoAt(this._camWorldPos.x, this._camWorldPos.z, this._probeWater)
-        : null;
+      !inSpaceView && this.interiorMode === 'aquapark'
+        ? this.interior.fillAquaparkWaterInfo(this._camWorldPos.x, this._camWorldPos.z, this._probeWater)
+        : !insideInterior && !inSpaceView
+          ? this.world.fillWaterInfoAt(this._camWorldPos.x, this._camWorldPos.z, this._probeWater)
+          : null;
+    const camSurfaceY = camWater ? camWater.waterSurfaceY : WATER_SURFACE_Y;
     const camSubmersion =
       camWater?.inWater &&
-      !this.world.isOverRiverBridge(this._camWorldPos.x, this._camWorldPos.z) &&
-      this._camWorldPos.y < WATER_SURFACE_Y
-        ? THREE.MathUtils.clamp((WATER_SURFACE_Y - this._camWorldPos.y) / 1.2, 0, 1)
+      (this.interiorMode === 'aquapark' ||
+        !this.world.isOverRiverBridge(this._camWorldPos.x, this._camWorldPos.z)) &&
+      this._camWorldPos.y < camSurfaceY
+        ? THREE.MathUtils.clamp((camSurfaceY - this._camWorldPos.y) / 1.2, 0, 1)
         : 0;
 
     const { nightFactor, lightning } = this.sky.update(
@@ -4477,7 +5078,8 @@ export class CoruscantEngine {
       !inSpaceView &&
       (this.physics.flightState === 'road' || canHoverExitOnRooftop || canHoverExitLow);
 
-    // Roadside car window conversation (ONLY on road when stationary, in front cab, and windows NOT tinted)
+    // Roadside car window conversation (ONLY on road when stationary, in front cab, window OPEN, and NOT tinted)
+    const anyWindowOpen = this.leftWindowOpen || this.rightWindowOpen;
     const canRoadsideTalk =
       !insideInterior &&
       !isWalking &&
@@ -4487,6 +5089,7 @@ export class CoruscantEngine {
       !this.physics.isOverWater &&
       !this.physics.isUnderwater &&
       speedKmhHover < 3.0 &&
+      anyWindowOpen &&
       !this.cabinTintDark &&
       !this.rvWindowTinted &&
       !this.rpgCombat.policeWanted &&
@@ -4498,8 +5101,9 @@ export class CoruscantEngine {
     } else {
       const cosC = Math.cos(this.physics.heading);
       const sinC = Math.sin(this.physics.heading);
-      const winX = this.physics.position.x - cosC * 1.65;
-      const winZ = this.physics.position.z + sinC * 1.65;
+      const npcSideSign = this.leftWindowOpen ? -1 : 1;
+      const winX = this.physics.position.x + cosC * 1.65 * npcSideSign;
+      const winZ = this.physics.position.z - sinC * 1.65 * npcSideSign;
       if (!this.roadsideChat) {
         this.roadsideCooldown -= delta;
         if (this.roadsideCooldown <= 0) {
@@ -4604,7 +5208,8 @@ export class CoruscantEngine {
         }
       }
       if (this.roadsideChat) {
-        this.rpgCombat.setRoadsideNpc(true, winX, 0, winZ, this.physics.heading + Math.PI / 2, 0, elapsed);
+        const npcSideYaw = this.leftWindowOpen ? Math.PI / 2 : -Math.PI / 2;
+        this.rpgCombat.setRoadsideNpc(true, winX, 0, winZ, this.physics.heading + npcSideYaw, 0, elapsed);
       } else {
         this.rpgCombat.setRoadsideNpc(false);
       }
@@ -4738,9 +5343,11 @@ export class CoruscantEngine {
     }
 
     const activeWater =
-      !insideInterior && !inSpaceView
-        ? this.world.fillWaterInfoAt(activePos.x, activePos.z, this._probeWater)
-        : null;
+      !inSpaceView && this.interiorMode === 'aquapark'
+        ? this.interior.fillAquaparkWaterInfo(this.physics.walkerPos.x, this.physics.walkerPos.z, this._probeWater)
+        : !insideInterior && !inSpaceView
+          ? this.world.fillWaterInfoAt(activePos.x, activePos.z, this._probeWater)
+          : null;
 
     this.audioInput.mode = this.isInRvCabin
       ? 'rv'
@@ -4769,9 +5376,9 @@ export class CoruscantEngine {
     this.audioInput.boostActive = boostActive;
     this.audioInput.insideHangar = Boolean(hangarHit);
     this.audioInput.planetBiome = activePlanetCfg.biome;
+    const allowAquaparkOrOutdoorWater = !inSpaceView && (!insideInterior || this.interiorMode === 'aquapark');
     this.audioInput.inWaterZone =
-      !insideInterior &&
-      !inSpaceView &&
+      allowAquaparkOrOutdoorWater &&
       Boolean(
         this.physics.isOverWater ||
           this.physics.isUnderwater ||
@@ -4780,14 +5387,14 @@ export class CoruscantEngine {
           activeWater?.isBeach,
       );
     this.audioInput.isUnderwater =
-      !insideInterior && !inSpaceView && (this.physics.isUnderwater || camSubmersion > 0.25);
+      allowAquaparkOrOutdoorWater && (this.physics.isUnderwater || camSubmersion > 0.25);
     this.audioInput.underwaterDepthM = this.physics.isUnderwater
       ? this.physics.underwaterDepthM
       : camSubmersion > 0.25
-        ? Number(Math.max(0.1, WATER_SURFACE_Y - this._camWorldPos.y).toFixed(1))
+        ? Number(Math.max(0.1, camSurfaceY - this._camWorldPos.y).toFixed(1))
         : 0;
     this.audioInput.isSwimming =
-      !insideInterior && !inSpaceView && isWalking && this.physics.isSwimming;
+      allowAquaparkOrOutdoorWater && isWalking && this.physics.isSwimming;
     this.audioInput.delta = delta;
     this.audioInput.elapsed = elapsed;
     this.audio.update(this.audioInput);
@@ -4813,6 +5420,15 @@ export class CoruscantEngine {
       const nearbyCafeName =
         nearestCafe && nearestCafe.distance <= 32 && (isWalking || speedKmh < 32)
           ? nearestCafe.landmark.name
+          : null;
+
+      const nearestCinema =
+        !insideInterior && !inSpaceView && this.physics.position.y < 8
+          ? this.world.getNearestCinema(activePos.x, activePos.z)
+          : null;
+      const nearbyCinemaName =
+        nearestCinema && nearestCinema.distance <= 34 && (isWalking || speedKmh < 34)
+          ? nearestCinema.landmark.name
           : null;
 
       const nearestHotel =
@@ -4955,6 +5571,77 @@ export class CoruscantEngine {
       const nearbyRooftopClubName = walkClub?.name ?? hoverClubUnder?.name ?? null;
       const isOnRooftopClub = Boolean(walkClub);
 
+      const nearestElevatorStreet =
+        !insideInterior && !inSpaceView && this.physics.position.y < 8 && !(isWalking && this.physics.activeFloorY > 5)
+          ? this.world.getNearestElevatorTower(activePos.x, activePos.z)
+          : null;
+      const nearStreetElevator =
+        nearestElevatorStreet && nearestElevatorStreet.distance <= 16 && (isWalking || speedKmh < 18)
+          ? nearestElevatorStreet.tower
+          : null;
+      const rooftopElPos = walkClub ? this.world.getRooftopElevatorWorldPos(walkClub) : null;
+      const canExitFromRooftopElevator = Boolean(
+        walkClub &&
+          rooftopElPos &&
+          Math.hypot(this.physics.walkerPos.x - rooftopElPos.x, this.physics.walkerPos.z - rooftopElPos.z) <= 4.5,
+      );
+      const nearAquaparkElevator =
+        this.interiorMode === 'aquapark' &&
+        this.interiorPose === 'stand' &&
+        this.interior.isNearAquaparkElevator(this.physics.walkerPos.x, this.physics.walkerPos.z);
+
+      const activeTower =
+        nearStreetElevator ??
+        (this.activeElevatorTowerId ? this.world.getElevatorTowerById(this.activeElevatorTowerId) : null) ??
+        (walkClub ? this.world.getNearestElevatorTower(walkClub.x, walkClub.z)?.tower ?? null : null);
+
+      const nearbyElevatorName = nearStreetElevator
+        ? nearStreetElevator.name
+        : canExitFromRooftopElevator && walkClub
+          ? `Лифт · ${walkClub.name}`
+          : nearAquaparkElevator
+            ? `Лифт · ${this.interiorLabel ?? 'Аквапарк'}`
+            : null;
+
+      const elevatorOptions: ElevatorOption[] = activeTower
+        ? [
+            {
+              id: 'street',
+              floorLabel: '1 эт.',
+              title: 'Улица и вестибюль',
+              subtitle: 'Выйти к дороге и припаркованному автодому',
+              target: 'street',
+            },
+            {
+              id: 'aquapark',
+              floorLabel: '12 эт.',
+              title: activeTower.aquaparkName,
+              subtitle: 'Глубокий бассейн для ныряния, водная горка и шезлонги',
+              target: 'aquapark',
+            },
+            {
+              id: 'rooftop',
+              floorLabel: '35 эт.',
+              title: activeTower.rooftopName,
+              subtitle: 'Крыша небоскрёба, бассейн и панорамный бинокль 3.2×',
+              target: 'rooftop',
+            },
+          ]
+        : [];
+
+      const canRideAquaparkSlide =
+        this.interiorMode === 'aquapark' &&
+        this.interiorPose === 'stand' &&
+        !this.isRidingAquaparkSlide &&
+        this.interior.isNearAquaparkSlide(this.physics.walkerPos.x, this.physics.walkerPos.z);
+
+      const rooftopBinoPos = walkClub ? this.world.getRooftopBinocularsWorldPos(walkClub) : null;
+      const canUseRooftopBinoculars = Boolean(
+        walkClub &&
+          rooftopBinoPos &&
+          Math.hypot(this.physics.walkerPos.x - rooftopBinoPos.x, this.physics.walkerPos.z - rooftopBinoPos.z) <= 4.0,
+      );
+
       let passengerQuestSnap: PassengerQuestState | null = null;
       if (pQuest && !insideInterior && !inSpaceView) {
         const refP = isWalking ? this.physics.walkerPos : this.physics.position;
@@ -5001,20 +5688,19 @@ export class CoruscantEngine {
             ? -Math.max(1, Math.round(this.physics.underwaterDepthM))
             : Math.max(0, Math.round(this.physics.position.y)),
         inWaterZone:
-          !insideInterior &&
-          !inSpaceView &&
+          allowAquaparkOrOutdoorWater &&
           Boolean(
             this.physics.isOverWater ||
               this.physics.isUnderwater ||
               this.physics.isSwimming ||
               activeWater?.inWater,
           ),
-        isUnderwater: !insideInterior && !inSpaceView && this.physics.isUnderwater,
+        isUnderwater: allowAquaparkOrOutdoorWater && this.physics.isUnderwater,
         underwaterDepthM:
-          !insideInterior && !inSpaceView && this.physics.isUnderwater
+          allowAquaparkOrOutdoorWater && this.physics.isUnderwater
             ? Math.round(this.physics.underwaterDepthM)
             : 0,
-        isSwimming: !insideInterior && !inSpaceView && isWalking && this.physics.isSwimming,
+        isSwimming: allowAquaparkOrOutdoorWater && isWalking && this.physics.isSwimming,
         isAtBeach: this.inBeachMicroclimate,
         flightState: this.physics.flightState,
         isFlying:
@@ -5076,14 +5762,27 @@ export class CoruscantEngine {
         activeQuest: questSnaps.active,
         availableQuests: questSnaps.available,
         nearbyCafeName,
+        nearbyCinemaName,
         nearbyHotelName,
         nearbyObservatoryName,
         nearbySerbosName,
         nearbySpecialSpot,
         nearbyCitySpot,
         nearbyRooftopClubName,
+        thirdPersonView: this.thirdPersonView,
+        worldPois: !inSpaceView
+          ? this.world.fillWorldPois(activePos.x, activePos.z, this.cachedWorldPois).slice(0, 28)
+          : [],
         isOnRooftopClub,
         canHoverExitOnRooftop,
+        nearbyElevatorName,
+        elevatorOptions,
+        elevatorModalOpen: this.elevatorModalOpen,
+        canExitFromRooftopElevator,
+        canRideAquaparkSlide,
+        isRidingAquaparkSlide: this.isRidingAquaparkSlide,
+        rooftopBinocularsActive: this.rooftopBinocularsActive,
+        canUseRooftopBinoculars,
         insideHangarName: hangarHit ? hangarHit.name : null,
         interiorMode: this.interiorMode,
         interiorPose: this.interiorPose,
@@ -5487,6 +6186,7 @@ export class CoruscantEngine {
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
+          this.customAutopilotTarget = null;
           this.audio.playChime('arrived');
           this.quests.showToast('Автопилот: прибыли к точке назначения', 3.2);
         }
@@ -5501,6 +6201,7 @@ export class CoruscantEngine {
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
+          this.customAutopilotTarget = null;
           this.audio.playChime('arrived');
           this.quests.showToast('Автопилот: прибыли к точке и зависли', 3.4);
         }
@@ -5510,24 +6211,41 @@ export class CoruscantEngine {
         if (this.physics.forwardSpeed > 0.45) {
           inp.brake = true;
         } else {
+          const arrivedPoiLabel = this.customAutopilotTarget?.label;
           this.physics.forwardSpeed = 0;
           this.autopilotMode = 'off';
           this.autopilotActive = false;
           this.autopilotArrivingStop = false;
           this.autopilotStatusText = null;
+          this.customAutopilotTarget = null;
           this.audio.playChime('arrived');
-          this.quests.showToast('Автопилот: прибыли к метке квеста и остановились', 3.6);
+          this.quests.showToast(
+            arrivedPoiLabel
+              ? `Автопилот: прибыли к «${arrivedPoiLabel}»!`
+              : 'Автопилот: прибыли к метке квеста и остановились',
+            3.6,
+          );
         }
       }
       return;
     }
 
     const pos = this.physics.position;
-    const guidance = this.quests.getActiveQuestGuidance(
-      this.physics.activePlanetId,
-      pos,
-      this.world.getLandmarks(),
-    );
+    const customPoi = this.customAutopilotTarget;
+    const guidance = customPoi
+      ? {
+          kind: 'landmark' as const,
+          targetPlanet: this.physics.activePlanetId,
+          targetX: customPoi.x,
+          targetZ: customPoi.z,
+          targetName: customPoi.label,
+          requiresWalk: true,
+        }
+      : this.quests.getActiveQuestGuidance(
+          this.physics.activePlanetId,
+          pos,
+          this.world.getLandmarks(),
+        );
     if (!guidance) {
       this.runCruiseAutopilot(delta, activeCfg, walkObstacles);
       return;
@@ -5537,7 +6255,7 @@ export class CoruscantEngine {
     let tz = guidance.targetZ;
     let targetLabel = guidance.targetName;
 
-    if (guidance.kind === 'road_rings') {
+    if (!customPoi && guidance.kind === 'road_rings') {
       const gates = this.world.getRoadGates();
       let bestDist = Infinity;
       for (let i = 0; i < gates.length; i++) {
@@ -5551,14 +6269,14 @@ export class CoruscantEngine {
           targetLabel = 'Энерго-врата трассы';
         }
       }
-    } else if (guidance.kind === 'countryside') {
+    } else if (!customPoi && guidance.kind === 'countryside') {
       const fc = this.world.getNearestFieldCenter(pos.x, pos.z);
       if (fc) {
         tx = fc.x;
         tz = fc.z;
         targetLabel = 'Поля и луга';
       }
-    } else if (guidance.kind === 'city_walk' && tx === undefined) {
+    } else if (!customPoi && guidance.kind === 'city_walk' && tx === undefined) {
       const cafe = this.world.getNearestCafe(pos.x, pos.z);
       if (cafe) {
         tx = cafe.landmark.x;
@@ -5635,7 +6353,9 @@ export class CoruscantEngine {
 
         if (distToPlanet <= targetPlanetCfg.orbitRange * 1.25) {
           const sites = getPlanetLandingSites(targetPlanetCfg.id);
-          const bestSite = this.pickAutopilotSite(sites, guidance.preferredSiteId, tx, tz);
+          const prefSiteId =
+            'preferredSiteId' in guidance ? guidance.preferredSiteId : undefined;
+          const bestSite = this.pickAutopilotSite(sites, prefSiteId, tx, tz);
           this.physics.enterPlanetOrbit(targetPlanetCfg, bestSite?.id ?? null);
           this.quests.onOrbitEntered();
           this.quests.showToast(`Орбита · ${targetPlanetCfg.name} — автопосадка`, 3.0);
@@ -5645,7 +6365,9 @@ export class CoruscantEngine {
 
       if (fs === 'orbit') {
         const sites = getPlanetLandingSites(activeCfg.id);
-        const site = this.pickAutopilotSite(sites, guidance.preferredSiteId, tx, tz);
+        const prefSiteId =
+          'preferredSiteId' in guidance ? guidance.preferredSiteId : undefined;
+        const site = this.pickAutopilotSite(sites, prefSiteId, tx, tz);
         if (site) {
           const spawnX = site.approachX ?? site.x;
           const spawnZ = site.approachZ ?? site.z;
@@ -5837,6 +6559,7 @@ export class CoruscantEngine {
     this.postFx.dispose();
     this.cockpit.dispose();
     this.walkerCompanion.dispose();
+    this.playerAvatar.dispose();
     this.interior.dispose();
     this.world.dispose();
     this.space.dispose();

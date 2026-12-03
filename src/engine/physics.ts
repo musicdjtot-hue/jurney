@@ -321,8 +321,6 @@ export class VehiclePhysics {
 
     if (this.isWalking) {
       this.isOverWater = false;
-      this.isUnderwater = false;
-      this.underwaterDepthM = 0;
       if (!options?.freezeWalking) {
         this.updateWalking(delta, inputs, elapsed, nearbyBuildings, canWalkAt, options);
       }
@@ -1018,6 +1016,11 @@ export class VehiclePhysics {
     }
 
     // Collide player with buildings / furniture / parked car
+    const prevWalkerY = this.walkerPos.y;
+    const wasSwimming = this.isSwimming;
+    const prevCompY = this.companionPos.y;
+    const compWasSwimming = this.companionIsSwimming;
+
     this.walkerPos.y = this.activeFloorY;
     this.resolveWalkObstacles(this.walkerPos, 0.58, nearbyBuildings, Boolean(options?.skipCarCollision));
     if (this.walkClampRect) {
@@ -1027,14 +1030,43 @@ export class VehiclePhysics {
     }
     options?.clampWalkBounds?.(this.walkerPos);
 
-    if (!this.walkClampRect && options?.waterSampleFn) {
+    if (options?.waterSampleFn) {
       const pw = options.waterSampleFn(this.walkerPos.x, this.walkerPos.z, _walkWater);
       const onBridgeW = Boolean(options.isBridgeFn?.(this.walkerPos.x, this.walkerPos.z));
       if (pw.inWater && !onBridgeW && pw.depth >= 1.08) {
         this.isSwimming = true;
-        this.walkerPos.y = WATER_SURFACE_Y - 1.08 + Math.sin(elapsed * 2.2) * 0.04;
+        this.isOverWater = true;
+        const surfY = pw.waterSurfaceY - 1.06;
+        let nextY = wasSwimming ? prevWalkerY : surfY;
+
+        // Look down (walkerPitch < -0.16) + walk forward (moveInput > 0) dives deeper;
+        // Look up (walkerPitch > +0.16) + walk forward rises back to surface.
+        if (Math.abs(moveInput) > 0.05 && Math.abs(this.walkerPitch) > 0.16) {
+          nextY += moveInput * Math.sin(this.walkerPitch) * walkSpeed * delta;
+        }
+        if (inputs.descend) {
+          nextY -= 3.0 * delta;
+        }
+        if (inputs.climb) {
+          nextY += 3.0 * delta;
+        }
+        if (nextY >= surfY - 0.12 && Math.abs(moveInput) < 0.05 && !inputs.descend) {
+          nextY = surfY + Math.sin(elapsed * 2.2) * 0.038;
+        }
+
+        const minBedY = pw.bedY + 0.32;
+        nextY = THREE.MathUtils.clamp(nextY, minBedY, surfY + 0.04);
+        this.walkerPos.y = nextY;
+
+        this.isUnderwater = nextY < pw.waterSurfaceY - 1.56;
+        this.underwaterDepthM = this.isUnderwater
+          ? Number(Math.max(0.2, pw.waterSurfaceY - (nextY + 1.35)).toFixed(1))
+          : 0;
       } else {
         this.isSwimming = false;
+        this.isOverWater = Boolean(pw.inWater && !onBridgeW);
+        this.isUnderwater = false;
+        this.underwaterDepthM = 0;
         this.walkerPos.y =
           !onBridgeW && (pw.inWater || pw.isBeach)
             ? Math.max(this.activeFloorY, pw.bedY)
@@ -1042,6 +1074,9 @@ export class VehiclePhysics {
       }
     } else {
       this.isSwimming = false;
+      this.isOverWater = false;
+      this.isUnderwater = false;
+      this.underwaterDepthM = 0;
       this.walkerPos.y = this.activeFloorY;
     }
 
@@ -1094,12 +1129,18 @@ export class VehiclePhysics {
     }
     options?.clampWalkBounds?.(this.companionPos);
 
-    if (!this.walkClampRect && options?.waterSampleFn) {
+    if (options?.waterSampleFn) {
       const cw = options.waterSampleFn(this.companionPos.x, this.companionPos.z, _compWater);
       const onBridgeC = Boolean(options.isBridgeFn?.(this.companionPos.x, this.companionPos.z));
       if (cw.inWater && !onBridgeC && cw.depth >= 0.95) {
         this.companionIsSwimming = true;
-        this.companionPos.y = WATER_SURFACE_Y - 0.95 + Math.sin(elapsed * 2.2 + 0.6) * 0.04;
+        const compSurfY = cw.waterSurfaceY - 0.95;
+        const playerIsDiving = this.isSwimming && this.walkerPos.y < cw.waterSurfaceY - 1.24;
+        const targetCompY = playerIsDiving
+          ? THREE.MathUtils.clamp(this.walkerPos.y + 0.08, cw.bedY + 0.35, compSurfY)
+          : compSurfY + Math.sin(elapsed * 2.2 + 0.6) * 0.04;
+        const baseY = compWasSwimming ? prevCompY : compSurfY;
+        this.companionPos.y = THREE.MathUtils.damp(baseY, targetCompY, 5.5, delta);
       } else {
         this.companionIsSwimming = false;
         this.companionPos.y =
